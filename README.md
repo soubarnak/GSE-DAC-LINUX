@@ -23,8 +23,10 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 # 2. Take a verified 48-module factory backup of your GS3 chip
 python3 gs3ctl.py backup
 
-# 3. Launch the web dashboard at http://127.0.0.1:8765
-python3 app.py
+# 3. Launch and open the web dashboard at http://127.0.0.1:8765
+./launch.sh                  # Foreground + auto-open browser (or: python3 app.py)
+./launch.sh --bg             # Run in background (logs & PID in /tmp)
+./launch.sh --stop           # Stop a running console instance
 ```
 
 ### Brick-Proof Profile CLI (`gs3ctl.py`)
