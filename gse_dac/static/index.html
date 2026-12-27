@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GSE-DAC Studio Control — GS3 (8888:1234)</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot" id="conn-dot"></div>
+      <div>
+        <h1>GSE-DAC Studio Console</h1>
+        <div class="subtitle" id="hw-subtitle">Probing GS3 (8888:1234)...</div>
+      </div>
+    </div>
+
+    <div class="topbar-telemetry">
+      <div class="pill" id="pill-rate">-- Hz</div>
+      <div class="pill" id="pill-format">S16_LE 2ch</div>
+      <div class="pill" id="pill-status">IDLE</div>
+      <button class="dsp-toggle" id="btn-dsp-toggle" type="button">
+        <span class="led" id="dsp-led"></span>
+        <span id="dsp-toggle-label">DSP: BYPASS</span>
+      </button>
+    </div>
+  </header>
+
+  <section class="meter-strip">
+    <div class="meter-row">
+      <span class="meter-label">L</span>
+      <div class="meter-track">
+        <div class="meter-fill" id="meter-l"></div>
+        <div class="meter-peak" id="peak-l"></div>
+      </div>
+      <span class="meter-db" id="db-l">-60.0 dB</span>
+    </div>
+    <div class="meter-row">
+      <span class="meter-label">R</span>
+      <div class="meter-track">
+        <div class="meter-fill" id="meter-r"></div>
+        <div class="meter-peak" id="peak-r"></div>
+      </div>
+      <span class="meter-db" id="db-r">-60.0 dB</span>
+    </div>
+    <div class="clip-badge" id="clip-badge">CLIP</div>
+  </section>
+
+  <main class="grid">
+    <!-- LEFT COLUMN -->
+    <div class="col">
+      <!-- HARDWARE MIXER -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Hardware ALSA Mixer</h2>
+          <span class="tag">Direct USB UAC 1.0</span>
+        </div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label for="vol-playback">PCM Playback Volume</label>
+            <div class="control-right">
+              <span class="mono" id="val-playback">--%</span>
+              <button class="btn-mini" id="btn-mute-playback" type="button">Mute</button>
+            </div>
+          </div>
+          <input type="range" id="vol-playback" min="0" max="100" value="72" />
+          <div class="hint" id="hint-playback">Raw ALSA: -- / 999 (UAC quirk: 0.00..3.90 dB descriptor)</div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label for="vol-mic">Mic Capture Gain</label>
+            <div class="control-right">
+              <span class="mono" id="val-mic">--%</span>
+              <button class="btn-mini" id="btn-mute-mic" type="button">Mute</button>
+            </div>
+          </div>
+          <input type="range" id="vol-mic" min="0" max="100" value="100" />
+          <div class="hint" id="hint-mic">Raw ALSA: -- / 3996 (0.00..+15.60 dB stereo ADC)</div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label>Hardware Sample Rate</label>
+            <div class="segmented" id="rate-buttons">
+              <button type="button" data-rate="0">Auto</button>
+              <button type="button" data-rate="44100">44.1 kHz</button>
+              <button type="button" data-rate="48000" class="active">48 kHz</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SPATIAL & SOUNDSTAGE -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Soundstage &amp; Spatial Matrix</h2>
+          <span class="tag accent">32-bit Float DSP</span>
+        </div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label for="dsp-width">Stereo Width / Crossfeed</label>
+            <span class="mono" id="val-width">100% (Stereo)</span>
+          </div>
+          <input type="range" id="dsp-width" min="0" max="160" value="100" />
+          <div class="quick-pills">
+            <button type="button" class="btn-pill" data-width="0">Mono (0%)</button>
+            <button type="button" class="btn-pill" data-width="70">Crossfeed (70%)</button>
+            <button type="button" class="btn-pill" data-width="100">Stereo (100%)</button>
+            <button type="button" class="btn-pill" data-width="145">Wide (145%)</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label for="dsp-balance">L / R Balance</label>
+            <span class="mono" id="val-balance">Center</span>
+          </div>
+          <input type="range" id="dsp-balance" min="-100" max="100" value="0" />
+        </div>
+
+        <div class="control-row compact">
+          <label class="checkbox-label">
+            <input type="checkbox" id="dsp-swap" />
+            Swap Left &amp; Right Channels
+          </label>
+          <span class="mono small" id="matrix-readout">L[1.00, 0.00] R[0.00, 1.00]</span>
+        </div>
+      </section>
+
+      <!-- DIAGNOSTICS & TEST TONES -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Diagnostics &amp; Test Generator</h2>
+          <span class="tag" id="tone-status">READY</span>
+        </div>
+
+        <div class="btn-grid">
+          <button type="button" class="btn-test" data-mode="sine" data-channel="left">Test Left</button>
+          <button type="button" class="btn-test" data-mode="sine" data-channel="right">Test Right</button>
+          <button type="button" class="btn-test" data-mode="sine" data-channel="both">Test Stereo</button>
+          <button type="button" class="btn-test" data-mode="sweep" data-channel="both">Freq Sweep</button>
+          <button type="button" class="btn-test" data-mode="pink" data-channel="both">Pink Noise</button>
+          <button type="button" class="btn-test" data-mode="white" data-channel="both">White Noise</button>
+        </div>
+
+        <div class="control-group" style="margin-top: 12px;">
+          <div class="control-row">
+            <label for="tone-freq">Sine Frequency</label>
+            <div class="control-right">
+              <span class="mono" id="val-tone-freq">440 Hz</span>
+              <button type="button" class="btn-mini danger" id="btn-tone-stop">Stop</button>
+            </div>
+          </div>
+          <input type="range" id="tone-freq" min="30" max="12000" value="440" />
+        </div>
+      </section>
+    </div>
+
+    <!-- RIGHT COLUMN -->
+    <div class="col">
+      <!-- 10-BAND STUDIO EQ -->
+      <section class="card">
+        <div class="card-head">
+          <h2>10-Band Parametric / Graphic EQ</h2>
+          <div class="eq-actions">
+            <button type="button" class="btn-mini" id="btn-eq-flat">Reset Flat</button>
+          </div>
+        </div>
+
+        <div class="presets-bar" id="presets-bar"></div>
+
+        <div class="preset-save-row">
+          <input type="text" id="preset-name-input" placeholder="Save current curve as custom preset..." maxlength="40" />
+          <button type="button" class="btn-mini primary" id="btn-save-preset">Save Preset</button>
+        </div>
+
+        <div class="eq-curve-wrap">
+          <canvas id="eq-canvas" width="760" height="150"></canvas>
+        </div>
+
+        <div class="eq-sliders" id="eq-sliders"></div>
+
+        <div class="preamp-bar">
+          <div class="control-row">
+            <label for="dsp-preamp">Master Preamp</label>
+            <div class="control-right">
+              <label class="checkbox-label small">
+                <input type="checkbox" id="dsp-headroom" checked />
+                Auto-Headroom (Anti-Clip)
+              </label>
+              <span class="mono" id="val-preamp">0.0 dB</span>
+            </div>
+          </div>
+          <input type="range" id="dsp-preamp" min="-18" max="12" step="0.5" value="0" />
+        </div>
+      </section>
+
+      <!-- HARDWARE INSPECTOR & HID MONITOR -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Hardware Inspector &amp; Live HID Buttons</h2>
+          <span class="tag" id="hid-status">HID: --</span>
+        </div>
+
+        <div class="inspector-grid">
+          <div>
+            <h3>USB Interfaces (8888:1234)</h3>
+            <table class="mini-table">
+              <thead>
+                <tr><th>IF</th><th>Class</th><th>EP</th><th>Driver</th></tr>
+              </thead>
+              <tbody id="usb-if-body"></tbody>
+            </table>
+            <p class="hint" style="margin-top: 8px;">
+              Interface 4 (HID, 0 EP, 35B descriptor) is the SSS1629 vendor EEPROM/DSP interface.
+              Install <code>99-gs3-dac.rules</code> and run <code>python3 probe.py --probe-if4</code> to inspect it.
+            </p>
+          </div>
+
+          <div>
+            <h3>Live Hardware Button Log</h3>
+            <div class="hid-log" id="hid-log">
+              <div class="hid-empty">Press physical buttons on the GS3 DAC to see live HID events...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
