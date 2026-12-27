@@ -105,32 +105,23 @@ function renderHardwareDSP(hw) {
     host.appendChild(buildFxCard(fx));
   });
 
-  // Render DRCs
+  // Render DRCs (full 3-band hardware compressor parameter sliders!)
   const drcHost = document.getElementById("hw-drc-list");
   drcHost.innerHTML = "";
   (hw.drcs || []).forEach((drc) => {
-    const card = document.createElement("div");
-    card.className = "fx-item" + (drc.enabled ? " on" : "");
-    card.innerHTML = `
-      <div class="fx-header">
-        <div class="fx-title">${drc.name} <span class="fx-cmd">${drc.cmd_hex}</span></div>
-        <button type="button" class="switch-btn ${drc.enabled ? "on" : ""}">${drc.enabled ? "ON" : "OFF"}</button>
-      </div>
-    `;
-    const btn = card.querySelector(".switch-btn");
-    btn.addEventListener("click", async () => {
-      const next = !drc.enabled;
-      const res = await apiPost("/api/hw-dsp/param", { cmd: drc.cmd, param_index: 0, value: next ? 1 : 0 });
-      if (res.ok) {
-        drc.enabled = Boolean(res.enabled);
-        card.classList.toggle("on", drc.enabled);
-        btn.classList.toggle("on", drc.enabled);
-        btn.textContent = drc.enabled ? "ON" : "OFF";
-        showToast(`${drc.name}: ${drc.enabled ? "ON" : "OFF"}`);
-      }
-    });
-    drcHost.appendChild(card);
+    drcHost.appendChild(buildFxCard(drc));
   });
+
+  // Render Silicon Codec Telemetry if present
+  const codecBox = document.getElementById("hw-codec-telemetry");
+  if (codecBox && hw.codec) {
+    const c = hw.codec;
+    const rows = [];
+    if (c.dac0) rows.push(`<div><strong>DAC0 (0x09):</strong> ch_mask=0x${c.dac0.channels_mask.toString(16)} · vol=${c.dac0.vol_db} dB (raw ${c.dac0.vol_raw}) · muted=${c.dac0.muted}</div>`);
+    if (c.adc0) rows.push(`<div><strong>ADC0 (0x04):</strong> ch_mask=0x${c.adc0.channels_mask.toString(16)} · DC-Blocker HPF=${c.adc0.hpf_dc_blocker ? "ON" : "OFF"} · muted=${c.adc0.muted}</div>`);
+    if (c.agc0) rows.push(`<div><strong>AGC0 (0x05):</strong> Silicon AGC=${c.agc0.enabled ? "ON" : "OFF"}</div>`);
+    codecBox.innerHTML = rows.join("") || "<div class='hint'>No codec register telemetry</div>";
+  }
 
   // Render Hardware EQs selector & active EQ table
   renderHardwareEqSelector(hw.eqs || {});
@@ -203,8 +194,9 @@ function buildFxCard(fx) {
   toggleBtn.addEventListener("click", async () => {
     const next = !fx.enabled;
     const res = await apiPost("/api/hw-dsp/param", { cmd: fx.cmd, param_index: 0, value: next ? 1 : 0 });
-    if (res.ok && res.effect) {
-      fx.enabled = res.effect.enabled;
+    const updated = res.effect || res.drc;
+    if (res.ok && (updated || typeof res.enabled === "boolean")) {
+      fx.enabled = updated ? updated.enabled : Boolean(res.enabled);
       card.classList.toggle("on", fx.enabled);
       toggleBtn.classList.toggle("on", fx.enabled);
       toggleBtn.textContent = fx.enabled ? "ON" : "OFF";

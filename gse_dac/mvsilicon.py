@@ -286,6 +286,27 @@ DRC_SLOTS: dict[int, str] = {
     0x9A: "Rec DRC (3-Band)",
 }
 
+# Full 19-parameter 3-band hardware DRC layout (39 bytes: 0xFF + 19 x 16-bit LE)
+DRC_PARAMS: list[tuple[int, str, str, str, float, float, float, str]] = [
+    (0, "enable", "Enable", "H", 1, 0, 1, "bool"),
+    (1, "fc", "Crossover Freq", "H", 1, 50, 4000, "Hz"),
+    (2, "mode", "Band Mode", "H", 1, 0, 4, ""),
+    (5, "thresh_low", "Low Threshold", "h", 100.0, -60.0, 0.0, "dB"),
+    (6, "thresh_high", "High Threshold", "h", 100.0, -60.0, 0.0, "dB"),
+    (7, "thresh_full", "Full Threshold", "h", 100.0, -60.0, 0.0, "dB"),
+    (8, "ratio_low", "Low Ratio", "H", 1, 1, 100, ":1"),
+    (9, "ratio_high", "High Ratio", "H", 1, 1, 100, ":1"),
+    (10, "ratio_full", "Full Ratio", "H", 1, 1, 100, ":1"),
+    (11, "attack_low", "Low Attack", "H", 1, 1, 500, "ms"),
+    (12, "attack_high", "High Attack", "H", 1, 1, 500, "ms"),
+    (13, "attack_full", "Full Attack", "H", 1, 1, 500, "ms"),
+    (14, "release_low", "Low Release", "H", 1, 10, 3000, "ms"),
+    (15, "release_high", "High Release", "H", 1, 10, 3000, "ms"),
+    (16, "release_full", "Full Release", "H", 1, 10, 3000, "ms"),
+    (17, "pregain_1", "Pre-Gain 1", "H", 4096.0, 0.25, 4.0, "x"),
+    (18, "pregain_2", "Pre-Gain 2", "H", 4096.0, 0.25, 4.0, "x"),
+]
+
 EQ_SLOTS: dict[int, str] = {
     0x9B: "Music Out EQ",
     0x9C: "Mic Bypass EQ",
@@ -398,9 +419,11 @@ class MVSiliconHardwareDSP:
         chip_id = d0[0] if len(d0) >= 1 else 0
         fw_ver = f"{d0[1]}.{d0[2]}.{d0[3]}" if len(d0) >= 4 else "unknown"
         proto_ver = f"{d0[4]}.{d0[5]}" if len(d0) >= 6 else "unknown"
-        cpu_total = d2[1] if len(d2) >= 2 else 100
-        cpu_free = d2[3] if len(d2) >= 4 else 0
-        cpu_used = max(0, cpu_total - cpu_free) if cpu_total else 0
+        # CMD 0x02: byte[3..4] = live DSP clock/cycles used, byte[6] = total DSP clock budget (0xF0 = 240 MHz)
+        cpu_max = d2[6] if len(d2) >= 7 and d2[6] > 0 else 240
+        cpu_used_raw = struct.unpack("<H", d2[3:5])[0] if len(d2) >= 5 else 0
+        cpu_used = max(0, min(100, round(cpu_used_raw * 100 / cpu_max)))
+        cpu_free = max(0, 100 - cpu_used)
         return {
             "vendor": "MVSILICON",
             "chip_id_hex": f"0x{chip_id:02X}",
@@ -410,6 +433,8 @@ class MVSiliconHardwareDSP:
             "total_effect_slots": 48,
             "dsp_cpu_used_pct": cpu_used,
             "dsp_cpu_free_pct": cpu_free,
+            "dsp_clock_used_mhz": cpu_used_raw,
+            "dsp_clock_max_mhz": cpu_max,
             "raw_0x00": d0.hex(" "),
             "raw_0x02": d2.hex(" "),
         }
@@ -445,6 +470,69 @@ class MVSiliconHardwareDSP:
             "enabled": enabled,
             "params": out_params,
         }
+
+    def _decode_drc(self, cmd: int, raw: bytes) -> dict[str, Any]:
+        params = []
+        for pidx, key, label, fmt, scale, mn, mx, unit in DRC_PARAMS:
+            off = 1 + pidx * 2
+            if off + 2 > len(raw):
+                continue
+            raw_val = struct.unpack(f"<{fmt}", raw[off : off + 2])[0]
+            val = round(raw_val / scale, 2) if scale != 1 else raw_val
+            params.append(
+                {
+                    "index": pidx,
+                    "key": key,
+                    "label": label,
+                    "value": val,
+                    "raw": raw_val,
+                    "min": mn,
+                    "max": mx,
+                    "unit": unit,
+                    "scale": scale,
+                }
+            )
+        enabled = bool(params[0]["value"]) if params else False
+        return {
+            "cmd": cmd,
+            "cmd_hex": f"0x{cmd:02X}",
+            "name": DRC_SLOTS[cmd],
+            "enabled": enabled,
+            "params": params,
+        }
+
+    def _read_codec_telemetry_unlocked(self) -> dict[str, Any]:
+        """Read low-level BP1048B2 silicon codec registers (ADC0, AGC0, DAC0, DAC1)."""
+        info: dict[str, Any] = {}
+        try:
+            _, d4 = self._xfer_unlocked(0x04)
+            if len(d4) >= 21:
+                u = struct.unpack("<10H", d4[1:21])
+                info["adc0"] = {
+                    "channels_mask": u[0],
+                    "muted": bool(u[1]),
+                    "vol_l_raw": u[2],
+                    "vol_r_raw": u[3],
+                    "hpf_dc_blocker": bool(u[9]),
+                }
+            _, d5 = self._xfer_unlocked(0x05)
+            if len(d5) >= 29:
+                u = struct.unpack("<14H", d5[1:29])
+                info["agc0"] = {"enabled": bool(u[0]), "raw_words": list(u[:6])}
+            _, d9 = self._xfer_unlocked(0x09)
+            if len(d9) >= 11:
+                u = struct.unpack("<5H", d9[1:11])
+                db = round(20.0 * math.log10(u[3] / 4096.0), 2) if u[3] > 0 else -96.0
+                info["dac0"] = {
+                    "channels_mask": u[0],
+                    "sample_rate_idx": u[1],
+                    "muted": bool(u[2]),
+                    "vol_raw": u[3],
+                    "vol_db": db,
+                }
+        except Exception:
+            pass
+        return info
 
     def _decode_eq(self, cmd: int, raw: bytes) -> dict[str, Any]:
         if len(raw) < 107:
@@ -514,10 +602,10 @@ class MVSiliconHardwareDSP:
                         effects.append(self._decode_effect(cmd, raw))
 
                 drcs: list[dict[str, Any]] = []
-                for cmd, name in DRC_SLOTS.items():
+                for cmd in DRC_SLOTS:
                     rcmd, raw = self._xfer_unlocked(cmd)
-                    en = bool(struct.unpack("<H", raw[1:3])[0]) if rcmd == cmd and len(raw) >= 3 else False
-                    drcs.append({"cmd": cmd, "cmd_hex": f"0x{cmd:02X}", "name": name, "enabled": en})
+                    if rcmd == cmd and raw:
+                        drcs.append(self._decode_drc(cmd, raw))
 
                 eqs: dict[str, Any] = {}
                 for cmd in EQ_SLOTS:
@@ -531,9 +619,12 @@ class MVSiliconHardwareDSP:
                     if rcmd == cmd and len(raw) >= 7:
                         gains.append(self._decode_gain(cmd, raw))
 
+                codec = self._read_codec_telemetry_unlocked()
+
                 return {
                     "available": True,
                     "chip": self.chip_info,
+                    "codec": codec,
                     "effects": effects,
                     "drcs": drcs,
                     "eqs": eqs,
@@ -555,12 +646,17 @@ class MVSiliconHardwareDSP:
         with self._lock:
             if not self.available and not self._refresh_devnode_unlocked():
                 return {"ok": False, "error": self.last_error}
-            if cmd in DRC_SLOTS and param_index == 0:
-                raw_val = 1 if value else 0
-                self._xfer_unlocked(cmd, b"\x00" + struct.pack("<H", raw_val))
-                _, raw = self._xfer_unlocked(cmd)
-                en = bool(struct.unpack("<H", raw[1:3])[0]) if len(raw) >= 3 else bool(raw_val)
-                return {"ok": True, "cmd": cmd, "enabled": en}
+            if cmd in DRC_SLOTS:
+                spec = next((p for p in DRC_PARAMS if p[0] == param_index), None)
+                if spec is None:
+                    return {"ok": False, "error": f"Invalid DRC param index {param_index}"}
+                _, _, _, fmt, scale, mn, mx, _ = spec
+                clamped = max(mn, min(mx, float(value)))
+                raw_val = int(round(clamped * scale))
+                self._xfer_unlocked(cmd, bytes([param_index]) + struct.pack(f"<{fmt}", raw_val))
+                _, after = self._xfer_unlocked(cmd)
+                drc_dec = self._decode_drc(cmd, after)
+                return {"ok": True, "cmd": cmd, "enabled": drc_dec["enabled"], "drc": drc_dec}
 
             if cmd not in EFFECT_SCHEMAS:
                 return {"ok": False, "error": f"Unknown hardware effect 0x{cmd:02X}"}
@@ -828,10 +924,13 @@ class MVSiliconHardwareDSP:
 
     @staticmethod
     def _slot_matches(cmd: int, live: bytes, target: bytes) -> bool:
-        """Compare live chip readback vs target payload, ignoring read-only live meter bytes."""
+        """Compare live chip readback vs target payload, ignoring live hardware-driven bytes."""
         if cmd == 0x8D and len(live) >= 3 and len(target) >= 3:
             # 0x8D (Mic Silence Detector) bytes [3:5] are a live real-time amplitude readout
             return live[:3] == target[:3]
+        if cmd == 0xAF and len(live) >= 5 and len(target) >= 5:
+            # 0xAF (USB In Gain) bytes [5:7] are live-driven by USB Audio Class PCM Playback Volume
+            return live[:5] == target[:5]
         return live == target
 
     def diff_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
@@ -892,6 +991,10 @@ class MVSiliconHardwareDSP:
                     if cmd == 0x8D and len(target) >= 3:
                         # Write only the enable parameter (param 0); bytes [3:5] are live meter readout
                         self._xfer_unlocked(cmd, b"\x00" + target[1:3])
+                    elif cmd == 0xAF and len(target) >= 5:
+                        # Write enable & mute only; bytes [5:7] track live ALSA UAC playback volume
+                        self._xfer_unlocked(cmd, b"\x00" + target[1:3])
+                        self._xfer_unlocked(cmd, b"\x01" + target[3:5])
                     else:
                         self._xfer_unlocked(cmd, target)
                     written += 1
