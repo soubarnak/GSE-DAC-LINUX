@@ -66,6 +66,31 @@
       <div class="presets-bar" id="hw-presets-bar"></div>
     </section>
 
+    <section class="card preset-strip" id="hw-profile-manager">
+      <div class="card-head" style="margin-bottom: 10px;">
+        <h2>Brick-Proof Backup, Flash &amp; Auto-Boot Manager <span class="badge-hw">0% BRICK RISK · SHA-256 VERIFIED</span></h2>
+        <div class="control-right">
+          <button type="button" class="btn-mini" id="btn-hw-restore-factory">Restore Factory Backup</button>
+          <label class="btn-mini primary" style="cursor:pointer;">
+            Upload &amp; Flash .json
+            <input type="file" id="input-hw-upload" accept=".json,application/json" style="display:none;" />
+          </label>
+        </div>
+      </div>
+
+      <div class="preset-save-row">
+        <input type="text" id="hw-backup-name" placeholder="Backup/Profile name (e.g. studio_vocal_reverb)..." maxlength="48" />
+        <button type="button" class="btn-mini primary" id="btn-hw-backup">Backup Live Chip State (48 Modules)</button>
+        <button type="button" class="btn-mini" id="btn-hw-autoboot-off">Disable Auto-Boot</button>
+      </div>
+
+      <div class="profile-list" id="hw-profile-list"></div>
+      <div class="hint" style="margin-top:8px;">
+        Writes only validated <code>0x81–0xB0</code> DSP SRAM blocks with full readback verification. Never touches bootloader or flash erase.
+        Auto-boot profile automatically loads on USB plug-in via <code>udev</code> + <code>gs3ctl.py</code>.
+      </div>
+    </section>
+
     <div class="fx-columns">
       <section class="card">
         <div class="card-head">

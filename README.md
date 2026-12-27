@@ -16,15 +16,26 @@ Communicates live with the GS3's MVSILICON silicon over USB Interface 4 (ACPWork
 ## Quick Start
 
 ```bash
-# 1. Install the udev rule once to unlock USB Interface 4 without root
+# 1. Install the udev rule once to unlock USB Interface 4 + auto-boot on plug-in
 sudo cp 99-gs3-dac.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# 2. Probe connected GS3 DAC + MVSILICON DSP telemetry
-python3 probe.py
+# 2. Take a verified 48-module factory backup of your GS3 chip
+python3 gs3ctl.py backup
 
 # 3. Launch the web dashboard at http://127.0.0.1:8765
 python3 app.py
+```
+
+### Brick-Proof Profile CLI (`gs3ctl.py`)
+
+```bash
+python3 gs3ctl.py backup [name.json]       # Dump all 48 live DSP modules with SHA-256 checksum
+python3 gs3ctl.py list                     # List saved profiles & active auto-boot target
+python3 gs3ctl.py diff <profile.json>      # Compare saved profile against live BP1048B2 SRAM
+python3 gs3ctl.py flash <profile.json>     # Validate, flash to chip SRAM & readback-verify
+python3 gs3ctl.py restore                  # Restore profiles/factory_backup.json
+python3 gs3ctl.py set-autoboot <file|off>  # Auto-load profile whenever GS3 is plugged in
 ```
 
 See [CAPABILITIES.md](CAPABILITIES.md) for the complete hardware reverse-engineering breakdown and hardware DSP upgrade comparison.

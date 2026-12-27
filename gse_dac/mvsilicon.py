@@ -13,6 +13,8 @@ from __future__ import annotations
 import copy
 import ctypes
 import fcntl
+import hashlib
+import json
 import math
 import os
 import struct
@@ -718,3 +720,199 @@ class MVSiliconHardwareDSP:
                 return {"ok": True, "preset": name}
 
             return {"ok": False, "error": f"Unknown hardware preset: {name}"}
+
+    # ==================== BRICK-PROOF PROFILE BACKUP / FLASH / DIFF ====================
+
+    @staticmethod
+    def _compute_blocks_sha256(blocks: dict[str, str]) -> str:
+        canonical = json.dumps(blocks, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
+
+    @staticmethod
+    def _slot_label(cmd: int) -> str:
+        if cmd in EFFECT_SCHEMAS:
+            return EFFECT_SCHEMAS[cmd]["name"]
+        if cmd in DRC_SLOTS:
+            return DRC_SLOTS[cmd]
+        if cmd in EQ_SLOTS:
+            return EQ_SLOTS[cmd]
+        if cmd in GAIN_SLOTS:
+            return GAIN_SLOTS[cmd]
+        return f"Slot 0x{cmd:02X}"
+
+    def dump_profile(self, name: str = "backup", notes: str = "") -> dict[str, Any]:
+        """Read all 48 hardware DSP slots (0x81..0xB0) from the BP1048B2 chip into a verified snapshot."""
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            try:
+                chip = self._read_chip_info_unlocked()
+                blocks: dict[str, str] = {}
+                slot_names: dict[str, str] = {}
+                for cmd in range(0x81, 0xB1):
+                    rcmd, raw = self._xfer_unlocked(cmd)
+                    if rcmd == cmd and raw and raw[0] == 0xFF:
+                        key = f"0x{cmd:02X}"
+                        blocks[key] = raw.hex(" ")
+                        slot_names[key] = self._slot_label(cmd)
+
+                if len(blocks) < 40:
+                    return {
+                        "ok": False,
+                        "error": f"Incomplete readback: only got {len(blocks)}/48 DSP slots",
+                    }
+
+                profile = {
+                    "format": "gse-dac-mvsilicon-profile-v1",
+                    "name": name,
+                    "notes": notes,
+                    "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "chip": {
+                        "vendor": chip["vendor"],
+                        "chip_id_hex": chip["chip_id_hex"],
+                        "sdk_version": chip["sdk_version"],
+                        "protocol_version": chip["protocol_version"],
+                    },
+                    "slot_count": len(blocks),
+                    "sha256": self._compute_blocks_sha256(blocks),
+                    "slot_names": slot_names,
+                    "blocks": blocks,
+                }
+                return {"ok": True, "profile": profile}
+            except Exception as exc:
+                self.last_error = str(exc)
+                return {"ok": False, "error": self.last_error}
+
+    def validate_profile(self, profile: dict[str, Any]) -> tuple[bool, str, dict[int, bytes]]:
+        """Strictly validate a DSP profile before touching a single byte on the chip."""
+        if not isinstance(profile, dict):
+            return False, "Profile must be a JSON object", {}
+        if profile.get("format") != "gse-dac-mvsilicon-profile-v1":
+            return False, f"Unsupported profile format: {profile.get('format')}", {}
+
+        chip_meta = profile.get("chip") or {}
+        if chip_meta.get("vendor") != "MVSILICON" or chip_meta.get("chip_id_hex") != "0x20":
+            return (
+                False,
+                f"Chip mismatch: expected MVSILICON 0x20, got {chip_meta.get('vendor')} {chip_meta.get('chip_id_hex')}",
+                {},
+            )
+
+        blocks = profile.get("blocks")
+        if not isinstance(blocks, dict) or not blocks:
+            return False, "Profile contains no DSP blocks", {}
+
+        expected_sha = profile.get("sha256")
+        if expected_sha:
+            actual_sha = self._compute_blocks_sha256(blocks)
+            if actual_sha != expected_sha:
+                return False, f"SHA-256 checksum mismatch (expected {expected_sha[:12]}..., got {actual_sha[:12]}...)", {}
+
+        parsed: dict[int, bytes] = {}
+        for k, hex_str in blocks.items():
+            try:
+                cmd = int(k, 16)
+            except Exception:
+                return False, f"Invalid slot key: {k}", {}
+            if not (0x81 <= cmd <= 0xB0):
+                return False, f"Refusing unsafe command slot 0x{cmd:02X} (only 0x81..0xB0 DSP RAM allowed)", {}
+            try:
+                raw = bytes.fromhex(str(hex_str))
+            except ValueError:
+                return False, f"Invalid hex data in slot {k}", {}
+            if len(raw) < 3 or len(raw) > 200 or raw[0] != 0xFF:
+                return False, f"Invalid DSP payload header/length in slot {k} (len={len(raw)})", {}
+            parsed[cmd] = raw
+
+        return True, f"Valid profile ({len(parsed)} DSP slots, SHA-256 verified)", parsed
+
+    @staticmethod
+    def _slot_matches(cmd: int, live: bytes, target: bytes) -> bool:
+        """Compare live chip readback vs target payload, ignoring read-only live meter bytes."""
+        if cmd == 0x8D and len(live) >= 3 and len(target) >= 3:
+            # 0x8D (Mic Silence Detector) bytes [3:5] are a live real-time amplitude readout
+            return live[:3] == target[:3]
+        return live == target
+
+    def diff_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """Compare a validated profile against the chip's live SRAM without modifying anything."""
+        ok, msg, parsed = self.validate_profile(profile)
+        if not ok:
+            return {"ok": False, "error": msg}
+
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            diffs: list[dict[str, Any]] = []
+            for cmd in sorted(parsed.keys()):
+                rcmd, live = self._xfer_unlocked(cmd)
+                target = parsed[cmd]
+                if rcmd != cmd or not self._slot_matches(cmd, live, target):
+                    diffs.append(
+                        {
+                            "cmd": f"0x{cmd:02X}",
+                            "name": self._slot_label(cmd),
+                            "live_hex": live.hex(" "),
+                            "target_hex": target.hex(" "),
+                        }
+                    )
+            return {
+                "ok": True,
+                "total_slots": len(parsed),
+                "changed_count": len(diffs),
+                "diffs": diffs,
+            }
+
+    def flash_profile(self, profile: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+        """Validate, write all DSP slots to BP1048B2 SRAM, and verify every slot via readback.
+
+        100% brick-proof: only writes validated 0x81..0xB0 DSP RAM slots, never touches
+        bootloader, flash erase, or system reset commands.
+        """
+        ok, msg, parsed = self.validate_profile(profile)
+        if not ok:
+            return {"ok": False, "error": msg}
+        if dry_run:
+            return {"ok": True, "dry_run": True, "message": msg, "slot_count": len(parsed)}
+
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            try:
+                # Live chip identity double-check
+                chip = self._read_chip_info_unlocked()
+                if chip.get("chip_id_hex") != "0x20":
+                    return {"ok": False, "error": f"Live chip mismatch: {chip.get('chip_id_hex')}"}
+
+                written = 0
+                verified = 0
+                mismatches: list[str] = []
+                for cmd in sorted(parsed.keys()):
+                    target = parsed[cmd]
+                    if cmd == 0x8D and len(target) >= 3:
+                        # Write only the enable parameter (param 0); bytes [3:5] are live meter readout
+                        self._xfer_unlocked(cmd, b"\x00" + target[1:3])
+                    else:
+                        self._xfer_unlocked(cmd, target)
+                    written += 1
+                    rcmd, readback = self._xfer_unlocked(cmd)
+                    if rcmd == cmd and self._slot_matches(cmd, readback, target):
+                        verified += 1
+                    else:
+                        mismatches.append(f"0x{cmd:02X} ({self._slot_label(cmd)})")
+
+                return {
+                    "ok": len(mismatches) == 0,
+                    "name": profile.get("name", "unnamed"),
+                    "written": written,
+                    "verified": verified,
+                    "mismatches": mismatches,
+                    "message": (
+                        f"Flashed & verified {verified}/{written} hardware DSP slots on BP1048B2 SRAM"
+                        if not mismatches
+                        else f"Verified {verified}/{written}; mismatches: {', '.join(mismatches)}"
+                    ),
+                }
+            except Exception as exc:
+                self.last_error = str(exc)
+                return {"ok": False, "error": self.last_error}

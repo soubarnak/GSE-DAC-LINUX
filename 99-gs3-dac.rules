@@ -1,7 +1,10 @@
-# Optional udev rule to grant non-root userspace access to GS3 USB DAC (8888:1234)
-# for inspecting the unbound Interface 4 vendor HID descriptor via `python3 probe.py --probe-if4`.
+# udev rule for GS3 USB DAC (8888:1234, MVSILICON BP1048B2 32-bit DSP):
+# 1. Grants non-root userspace read/write access to USB Interface 4 (ACPWorkbench HID).
+# 2. On USB plug-in, automatically loads the configured brick-proof auto-boot DSP profile
+#    (if set via `python3 gs3ctl.py set-autoboot <profile.json>` or the Web Dashboard).
 #
 # Install:
 #   sudo cp 99-gs3-dac.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 SUBSYSTEM=="usb", ATTR{idVendor}=="8888", ATTR{idProduct}=="1234", MODE="0666", TAG+="uaccess"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="8888", ATTR{idProduct}=="1234", RUN+="/bin/sh -c '/usr/bin/python3 /media/Toto/Documents/bongbetic/GSE-DAC/gs3ctl.py apply-autoboot --delay 1.5 >/dev/null 2>&1 &'"

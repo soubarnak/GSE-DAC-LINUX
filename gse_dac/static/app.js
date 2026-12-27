@@ -527,7 +527,105 @@ function scheduleDspPush() {
   }, 55);
 }
 
+function renderHardwareProfiles(pState) {
+  const list = document.getElementById("hw-profile-list");
+  if (!list || !pState) return;
+  list.innerHTML = "";
+  const items = pState.profiles || [];
+  if (items.length === 0) {
+    list.innerHTML = `<div class="hint">No saved hardware profiles yet. Click "Backup Live Chip State" to save your factory backup.</div>`;
+    return;
+  }
+  items.forEach((p) => {
+    const row = document.createElement("div");
+    row.className = "profile-row" + (p.is_autoboot ? " autoboot" : "");
+    row.innerHTML = `
+      <div class="profile-meta">
+        <strong>${p.filename}</strong>
+        <span class="mono small">${p.slot_count} slots · sha:${p.sha256}</span>
+        ${p.is_factory ? '<span class="tag">FACTORY BACKUP</span>' : ""}
+        ${p.is_autoboot ? '<span class="badge-hw">AUTO-BOOT ON PLUG-IN</span>' : ""}
+      </div>
+      <div class="profile-actions">
+        <button type="button" class="btn-mini primary btn-prof-flash">Flash to Chip</button>
+        <button type="button" class="btn-mini btn-prof-autoboot">${p.is_autoboot ? "Auto-Boot Active" : "Set Auto-Boot"}</button>
+        <a class="btn-mini" style="text-decoration:none;" href="/api/hw-dsp/profiles/download/${encodeURIComponent(p.filename)}">Download</a>
+      </div>
+    `;
+    row.querySelector(".btn-prof-flash").addEventListener("click", async () => {
+      const res = await apiPost("/api/hw-dsp/flash", { filename: p.filename });
+      if (res.ok) {
+        if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+        if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+        showToast(res.message || `Flashed ${p.filename}`);
+      } else {
+        showToast(`Flash failed: ${res.error || res.message}`);
+      }
+    });
+    row.querySelector(".btn-prof-autoboot").addEventListener("click", async () => {
+      const res = await apiPost("/api/hw-dsp/autoboot", { filename: p.filename });
+      if (res.ok && res.profiles_state) {
+        renderHardwareProfiles(res.profiles_state);
+        showToast(`Auto-Boot set to ${p.filename}`);
+      } else {
+        showToast(`Auto-Boot error: ${res.error}`);
+      }
+    });
+    list.appendChild(row);
+  });
+}
+
 function bindEvents() {
+  // Brick-proof Backup / Flash / Restore / Auto-Boot
+  document.getElementById("btn-hw-backup").addEventListener("click", async () => {
+    const inp = document.getElementById("hw-backup-name");
+    const res = await apiPost("/api/hw-dsp/backup", { name: inp.value.trim() });
+    if (res.ok) {
+      inp.value = "";
+      if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+      showToast(`Saved verified backup: ${res.filename}`);
+    } else {
+      showToast(`Backup failed: ${res.error}`);
+    }
+  });
+
+  document.getElementById("btn-hw-restore-factory").addEventListener("click", async () => {
+    const res = await apiPost("/api/hw-dsp/flash", { filename: "factory_backup.json" });
+    if (res.ok) {
+      if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+      if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+      showToast(`Factory restored: ${res.message}`);
+    } else {
+      showToast(`Restore failed: ${res.error}`);
+    }
+  });
+
+  document.getElementById("btn-hw-autoboot-off").addEventListener("click", async () => {
+    const res = await apiPost("/api/hw-dsp/autoboot", { filename: "off" });
+    if (res.ok && res.profiles_state) {
+      renderHardwareProfiles(res.profiles_state);
+      showToast("Auto-boot disabled");
+    }
+  });
+
+  document.getElementById("input-hw-upload").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const profile = JSON.parse(await file.text());
+      const res = await apiPost("/api/hw-dsp/flash", { profile });
+      if (res.ok) {
+        if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+        if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+        showToast(`Uploaded & flashed: ${res.message}`);
+      } else {
+        showToast(`Upload flash rejected: ${res.error || res.message}`);
+      }
+    } catch (err) {
+      showToast(`Invalid JSON file: ${err}`);
+    }
+  });
   // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -656,6 +754,7 @@ async function init() {
   updateStreamUI(data.stream);
   updateMixerUI(data.mixer);
   renderHardwareDSP(data.hw_dsp);
+  renderHardwareProfiles(data.hw_profiles);
   updateDspUI(data.dsp);
   updateMeters(data.levels);
 

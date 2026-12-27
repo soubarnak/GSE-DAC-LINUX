@@ -37,6 +37,8 @@ class DashboardApp:
 
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
+        self.profiles_dir = base_dir / "profiles"
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
         self.device = probe_device()
         self.hw_dsp = MVSiliconHardwareDSP()
         self.dsp = PipeWireDSPEngine(
@@ -50,6 +52,114 @@ class DashboardApp:
         self.meter.start()
         if self.device.hid_input_readable:
             self.hid_monitor.start(self.device.hid_input_path)
+
+    def _get_autoboot_name(self) -> str | None:
+        ab = self.profiles_dir / "autoboot.json"
+        if not ab.is_file():
+            return None
+        try:
+            return json.loads(ab.read_text()).get("profile")
+        except Exception:
+            return None
+
+    def list_hw_profiles(self) -> dict[str, Any]:
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        autoboot = self._get_autoboot_name()
+        items = []
+        for p in sorted(self.profiles_dir.glob("*.json")):
+            if p.name == "autoboot.json":
+                continue
+            try:
+                meta = json.loads(p.read_text())
+                items.append(
+                    {
+                        "filename": p.name,
+                        "name": meta.get("name", p.stem),
+                        "created_at": meta.get("created_at", ""),
+                        "slot_count": meta.get("slot_count", 0),
+                        "sha256": str(meta.get("sha256", ""))[:12],
+                        "notes": meta.get("notes", ""),
+                        "is_factory": p.name == "factory_backup.json",
+                        "is_autoboot": p.name == autoboot,
+                    }
+                )
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "has_factory_backup": (self.profiles_dir / "factory_backup.json").is_file(),
+            "autoboot": autoboot,
+            "profiles": items,
+        }
+
+    def save_hw_backup(self, name: str, notes: str = "") -> dict[str, Any]:
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        clean = "".join(c if c.isalnum() or c in "-_" else "_" for c in name.strip()).strip("_")[:48]
+        if not clean:
+            clean = f"backup_{time.strftime('%Y%m%d_%H%M%S')}"
+        res = self.hw_dsp.dump_profile(name=clean, notes=notes)
+        if not res.get("ok"):
+            return res
+        out_path = self.profiles_dir / f"{clean}.json"
+        out_path.write_text(json.dumps(res["profile"], indent=2) + "\n")
+        return {
+            "ok": True,
+            "filename": out_path.name,
+            "profile": res["profile"],
+            "profiles_state": self.list_hw_profiles(),
+        }
+
+    def flash_hw_profile(
+        self,
+        filename: str | None = None,
+        profile_obj: dict[str, Any] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+        if profile_obj is None:
+            if not filename:
+                return {"ok": False, "error": "Provide a profile filename or JSON object"}
+            safe = Path(filename).name
+            p = self.profiles_dir / safe
+            if not p.is_file():
+                return {"ok": False, "error": f"Profile not found: {safe}"}
+            try:
+                profile_obj = json.loads(p.read_text())
+            except Exception as exc:
+                return {"ok": False, "error": f"Corrupt JSON: {exc}"}
+
+        # Ensure factory_backup.json exists before first flash!
+        factory_path = self.profiles_dir / "factory_backup.json"
+        if not dry_run and not factory_path.is_file():
+            bk = self.hw_dsp.dump_profile(name="factory_backup", notes="Automatic pre-flash safety backup")
+            if bk.get("ok"):
+                factory_path.write_text(json.dumps(bk["profile"], indent=2) + "\n")
+
+        res = self.hw_dsp.flash_profile(profile_obj, dry_run=dry_run)
+        if res.get("ok") and not dry_run:
+            res["hw_dsp"] = self.hw_dsp.get_full_state()
+            res["profiles_state"] = self.list_hw_profiles()
+        return res
+
+    def set_hw_autoboot(self, filename: str | None) -> dict[str, Any]:
+        ab = self.profiles_dir / "autoboot.json"
+        if not filename or filename.lower() in ("off", "none"):
+            if ab.exists():
+                ab.unlink()
+            return {"ok": True, "autoboot": None, "profiles_state": self.list_hw_profiles()}
+        safe = Path(filename).name
+        p = self.profiles_dir / safe
+        if not p.is_file():
+            return {"ok": False, "error": f"Profile not found: {safe}"}
+        try:
+            prof = json.loads(p.read_text())
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        ok, msg, _ = self.hw_dsp.validate_profile(prof)
+        if not ok:
+            return {"ok": False, "error": msg}
+        ab.write_text(json.dumps({"profile": safe}, indent=2) + "\n")
+        return {"ok": True, "autoboot": safe, "profiles_state": self.list_hw_profiles()}
 
     def shutdown(self) -> None:
         self.tones.stop()
@@ -66,6 +176,7 @@ class DashboardApp:
             "stream": stream,
             "mixer": mixer,
             "hw_dsp": self.hw_dsp.get_full_state(),
+            "hw_profiles": self.list_hw_profiles(),
             "dsp": self.dsp.get_state(),
             "levels": self.meter.get_levels(),
             "hid": {
@@ -129,6 +240,23 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/hw-dsp/state":
                 self._send_json(app.hw_dsp.get_full_state())
+                return
+            if path == "/api/hw-dsp/profiles":
+                self._send_json(app.list_hw_profiles())
+                return
+            if path.startswith("/api/hw-dsp/profiles/download/"):
+                fname = Path(path.split("/api/hw-dsp/profiles/download/", 1)[1]).name
+                fp = app.profiles_dir / fname
+                if not fp.is_file() or fname == "autoboot.json":
+                    self.send_error(HTTPStatus.NOT_FOUND, "Profile not found")
+                    return
+                data = fp.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
             if path == "/api/levels":
                 self._send_json(app.meter.get_levels())
@@ -200,6 +328,24 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 if res.get("ok"):
                     res["hw_dsp"] = app.hw_dsp.get_full_state()
                 self._send_json(res)
+                return
+
+            if path == "/api/hw-dsp/backup":
+                name = str(body.get("name", ""))
+                notes = str(body.get("notes", ""))
+                self._send_json(app.save_hw_backup(name=name, notes=notes))
+                return
+
+            if path == "/api/hw-dsp/flash":
+                filename = body.get("filename")
+                profile_obj = body.get("profile")
+                dry_run = bool(body.get("dry_run", False))
+                self._send_json(app.flash_hw_profile(filename=filename, profile_obj=profile_obj, dry_run=dry_run))
+                return
+
+            if path == "/api/hw-dsp/autoboot":
+                filename = body.get("filename")
+                self._send_json(app.set_hw_autoboot(filename=filename))
                 return
 
             # --- ALSA HARDWARE MIXER ---
