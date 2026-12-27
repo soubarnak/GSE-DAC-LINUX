@@ -2,7 +2,7 @@
   "format": "gse-dac-mvsilicon-profile-v1",
   "name": "custom_expanded_studio_master",
   "notes": "Flagship expanded BP1048B2 hardware DSP profile: Reference Studio Music EQ + 3-Band Limiter + Virtual Bass + Exciter + Broadcast Mic Noise Suppressor + Howling Detector + Subtle Plate Reverb + Mic DRC",
-  "created_at": "2026-12-27T12:16:17+0530",
+  "created_at": "2026-12-27T12:32:58+0530",
   "chip": {
     "vendor": "MVSILICON",
     "chip_id_hex": "0x20",
@@ -10,7 +10,7 @@
     "protocol_version": "1.2"
   },
   "slot_count": 48,
-  "sha256": "8d09c0a0ebd19c0b74fbce455f5cfbf5affd5d598e55640fd2550a3094e12052",
+  "sha256": "8ed349fc8d7e9d29a1f43ad1ac915a0331261dae66d5137ed44adb32b2f4556c",
   "slot_names": {
     "0x81": "Music Noise Suppressor",
     "0x82": "Mic Noise Suppressor",
@@ -72,8 +72,8 @@
     "0x88": "ff 00 00 c8 00 96 00",
     "0x89": "ff 00 00 40 1f 2c 39 dc 00 00 00",
     "0x8A": "ff 00 00 3c 00 46 00 64 00 4b 00 3c 00 00 00",
-    "0x8B": "ff 01 00 e0 2e 01 00 2c 01 3a 00 30 00 c0 12 12 00",
-    "0x8C": "ff 00 00 f6 ff ba ff ba ff a0 00 46 00 28 00 80 0c 14 00 64 00 23 00 46 00 68 42 58 1b f4 01 0f 00 10 27",
+    "0x8B": "ff 01 00 e0 2e 01 00 2c 01 3a 00 34 00 c0 12 20 00",
+    "0x8C": "ff 00 00 fa ff f4 ff f0 ff a0 00 46 00 28 00 f0 0a 14 00 64 00 23 00 46 00 68 42 58 1b f4 01 0f 00 10 27",
     "0x8D": "ff 01 00 08 17",
     "0x8E": "ff 00 00 46 00",
     "0x8F": "ff 00 00 64 00",
@@ -100,7 +100,7 @@
     "0xA4": "ff 01 00 00 00 00 10",
     "0xA5": "ff 01 00 00 00 00 10",
     "0xA6": "ff 01 00 00 00 00 10",
-    "0xA7": "ff 01 00 01 00 00 10",
+    "0xA7": "ff 01 00 00 00 00 10",
     "0xA8": "ff 01 00 00 00 00 10",
     "0xA9": "ff 01 00 00 00 1d 04",
     "0xAA": "ff 01 00 00 00 25 11",

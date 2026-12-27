@@ -1063,6 +1063,21 @@ function renderReverbDeck(fxByCmd) {
     btn.classList.toggle("active", btn.dataset.reverb === active);
   });
 
+  // Sync Headphone Monitor (0xA4) & USB Mic Capture (0xA7) reverb bus buttons
+  const gainsByCmd = Object.fromEntries(((state.hw && state.hw.gains) || []).map((g) => [g.cmd, g]));
+  const monBtn = document.getElementById("btn-rev-mon-bus");
+  if (monBtn && gainsByCmd[0xA4]) {
+    const m = Boolean(gainsByCmd[0xA4].muted);
+    monBtn.classList.toggle("is-muted", m);
+    monBtn.textContent = `Headphone Monitor (0xA4): ${m ? "MUTED" : "ON"}`;
+  }
+  const usbBtn = document.getElementById("btn-rev-usb-bus");
+  if (usbBtn && gainsByCmd[0xA7]) {
+    const m = Boolean(gainsByCmd[0xA7].muted);
+    usbBtn.classList.toggle("is-muted", m);
+    usbBtn.textContent = `USB Mic Capture (0xA7): ${m ? "MUTED" : "ON"}`;
+  }
+
   const body = document.getElementById("active-reverb-controls");
   body.innerHTML = "";
   const isAdv = document.documentElement.getAttribute("data-ui-mode") === "advanced";
@@ -1136,21 +1151,16 @@ function renderReverbDeck(fxByCmd) {
 }
 
 async function selectReverbMode(mode) {
-  const revIds = [0x8A, 0x8B, 0x8C];
-  const targetCmd = mode === "off" ? null : parseInt(mode, 16);
-  let lastChip = null;
-  for (const id of revIds) {
-    const res = await apiPost("/api/hw-dsp/param", { cmd: id, param_index: 0, value: id === targetCmd ? 1 : 0 });
-    if (res.ok && res.effect && state.hw) {
-      const idx = state.hw.effects.findIndex((e) => e.cmd === id);
-      if (idx >= 0) state.hw.effects[idx] = res.effect;
-    }
-    if (res.chip) lastChip = res.chip;
+  const res = await apiPost("/api/hw-dsp/reverb-mode", { mode });
+  if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+  if (res.offload) updateOffloadUI(res.offload);
+  if (res.ok && res.hw_dsp) {
+    const fxByCmd = Object.fromEntries((res.hw_dsp.effects || []).map((e) => [e.cmd, e]));
+    const targetCmd = mode === "off" ? null : parseInt(mode, 16);
+    showToast(mode === "off" ? "Hardware Reverb: OFF" : `Hardware Reverb: ${fxByCmd[targetCmd]?.name} (0xA4 & 0xA7 active)`);
+  } else {
+    showToast(res.error || "Reverb switch failed");
   }
-  if (lastChip) updateDspUtilizationMeter(lastChip);
-  const fxByCmd = Object.fromEntries((state.hw.effects || []).map((e) => [e.cmd, e]));
-  renderReverbDeck(fxByCmd);
-  showToast(mode === "off" ? "Hardware Reverb: OFF" : `Hardware Reverb: ${fxByCmd[targetCmd]?.name}`);
 }
 
 function renderMicNoisePresets() {
@@ -1829,10 +1839,27 @@ function bindEvents() {
     btn.addEventListener("click", () => openEqInDock(btn.dataset.jumpEq));
   });
 
-  // Reverb tabs
+  // Reverb tabs & bus mute toggles
   document.querySelectorAll("#reverb-mode-tabs .bb-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => selectReverbMode(btn.dataset.reverb));
   });
+  const bindRevBus = (elId, cmd, label) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.addEventListener("click", async () => {
+      const g = ((state.hw && state.hw.gains) || []).find((x) => x.cmd === cmd);
+      if (!g) return;
+      const res = await apiPost("/api/hw-dsp/gain", { cmd, muted: !g.muted });
+      if (res.ok && res.gain) {
+        g.muted = res.gain.muted;
+        const fxByCmd = Object.fromEntries((state.hw.effects || []).map((e) => [e.cmd, e]));
+        renderReverbDeck(fxByCmd);
+        showToast(`${label}: ${g.muted ? "MUTED" : "ON"}`);
+      }
+    });
+  };
+  bindRevBus("btn-rev-mon-bus", 0xA4, "Headphone Monitor Reverb Bus (0xA4)");
+  bindRevBus("btn-rev-usb-bus", 0xA7, "USB Mic Capture Effect Bus (0xA7)");
 
   // Dock tabs
   document.querySelectorAll(".bb-dock-tab").forEach((tab) => {

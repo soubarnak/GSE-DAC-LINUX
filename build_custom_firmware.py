@@ -146,19 +146,19 @@ def build_all() -> list[Path]:
     _set_words(b1, 0x84, {0: ("H", 1), 1: ("H", 1)})  # Howling Detector ON
     _set_words(b1, 0x89, {0: ("H", 0)})  # Echo OFF
     _set_words(b1, 0x8A, {0: ("H", 0)})  # Simple Reverb OFF
-    _set_words(b1, 0x8C, {0: ("H", 0)})  # Pro Reverb OFF
+    _set_words(b1, 0x8C, {0: ("H", 0), 1: ("h", -6), 2: ("h", -12), 3: ("h", -16), 7: ("H", 2800), 9: ("H", 100)})  # Pro Reverb OFF (audible defaults)
     _set_words(
         b1,
-        0x8B,  # Studio Plate Reverb (subtle 18% studio polish)
+        0x8B,  # Studio Plate Reverb (audible 32% studio polish)
         {
             0: ("H", 1),
             1: ("H", 12000),
             2: ("H", 1),
             3: ("H", 300),
             4: ("H", 58),
-            5: ("H", 48),
+            5: ("H", 52),
             6: ("H", 4800),
-            7: ("H", 18),
+            7: ("H", 32),
         },
     )
     _set_eq(
@@ -188,6 +188,7 @@ def build_all() -> list[Path]:
         },
     )
     _set_gain_db(b1, 0xA4, 0.0, muted=False)  # Mic Reverb Gain unity
+    _set_gain_db(b1, 0xA7, 0.0, muted=False)  # Rec Effect Gain unmuted for USB mic capture
     outputs.append(
         (
             "custom_expanded_studio_master.json",
@@ -214,18 +215,19 @@ def build_all() -> list[Path]:
     _set_words(b2, 0x82, {0: ("H", 1), 1: ("h", -4800), 2: ("H", 4), 3: ("H", 2), 4: ("H", 80)})
     _set_words(b2, 0x84, {0: ("H", 1), 1: ("H", 1)})
     _set_words(b2, 0x8A, {0: ("H", 0)})
-    _set_words(b2, 0x8B, {0: ("H", 0)})
+    _set_words(b2, 0x8C, {0: ("H", 0), 1: ("h", -6), 2: ("h", -12), 3: ("h", -16), 7: ("H", 2800), 9: ("H", 100)})
     _set_words(
         b2,
-        0x8C,  # 16-Param Pro Hall Reverb
+        0x8B,  # Big-Hall Studio Plate Reverb (0x8C Pro Hall is inactive in stock GS3 firmware)
         {
             0: ("H", 1),
-            1: ("h", -6),     # Dry -6 dB
-            2: ("h", -14),    # Wet -14 dB
-            3: ("h", -18),    # ER wet
-            7: ("H", 2800),   # RT60 = 2.8 s hall
-            8: ("H", 24),     # 24 ms pre-delay
-            9: ("H", 100),    # Full stereo width
+            1: ("H", 12000),
+            2: ("H", 1),
+            3: ("H", 420),
+            4: ("H", 78),
+            5: ("H", 82),
+            6: ("H", 4200),
+            7: ("H", 48),
         },
     )
     _set_words(
@@ -236,13 +238,14 @@ def build_all() -> list[Path]:
     _set_words(b2, 0x99, {0: ("H", 1), 7: ("h", -1000), 10: ("H", 3), 13: ("H", 10), 16: ("H", 180)})
     _set_gain_db(b2, 0xA3, -3.0)
     _set_gain_db(b2, 0xA4, 0.0)
+    _set_gain_db(b2, 0xA7, 0.0, muted=False)  # Rec Effect Gain unmuted for USB mic capture
     outputs.append(
         (
             "custom_hall_reverb_vocal.json",
             _finalize(
                 base,
                 "custom_hall_reverb_vocal",
-                "16-param Hardware Pro Hall Reverb (RT60 2.8s) + Hardware Echo (210ms) + Mic Noise Suppressor & DRC + Flat Music",
+                "Big-Hall Studio Plate Reverb (0x8B: decay 82%, diffusion 78%, wet 48%) + Hardware Echo (210ms) + Mic Noise Suppressor & DRC + Flat Music",
                 b2,
             ),
         )
@@ -372,7 +375,7 @@ def build_all() -> list[Path]:
     _set_words(b5, 0x83, {0: ("H", 1), 1: ("H", 2)})  # 2 Hz Anti-Feedback Freq Shifter
     _set_words(b5, 0x89, {0: ("H", 0)})
     _set_words(b5, 0x8A, {0: ("H", 0)})
-    _set_words(b5, 0x8C, {0: ("H", 0)})
+    _set_words(b5, 0x8C, {0: ("H", 0), 1: ("h", -6), 2: ("h", -12), 3: ("h", -16), 7: ("H", 2800), 9: ("H", 100)})  # Pro Reverb OFF (audible defaults)
     _set_words(
         b5,
         0x8B,  # Studio Plate Reverb
@@ -382,9 +385,9 @@ def build_all() -> list[Path]:
             2: ("H", 1),
             3: ("H", 300),
             4: ("H", 60),
-            5: ("H", 50),
+            5: ("H", 55),
             6: ("H", 4600),
-            7: ("H", 18),
+            7: ("H", 38),
         },
     )
     _set_eq(
@@ -446,6 +449,7 @@ def build_all() -> list[Path]:
     )
     _set_words(b5, 0x9A, {0: ("H", 0)})  # Keep Rec DRC off so total BP1048B2 DSP stays in optimal 75-88% zone
     _set_gain_db(b5, 0xA4, 0.0, muted=False)  # Mic Reverb Gain unity
+    _set_gain_db(b5, 0xA7, 0.0, muted=False)  # Rec Effect Gain unmuted for USB mic capture
     outputs.append(
         (
             "custom_max_silicon_studio.json",

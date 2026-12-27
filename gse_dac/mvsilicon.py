@@ -775,12 +775,115 @@ class MVSiliconHardwareDSP:
             raw_val = int(round(clamped * scale))
             packed = struct.pack(f"<{fmt}", raw_val)
             self._xfer_unlocked(cmd, bytes([param_index]) + packed)
+            # When enabling Mic Echo (0x89), auto-unmute Mic Echo Gain (0xA3) & Rec Effect Gain (0xA7)
+            if cmd == 0x89 and param_index == 0 and raw_val == 1:
+                for gcmd in (0xA3, 0xA7):
+                    _, graw = self._xfer_unlocked(gcmd)
+                    if len(graw) >= 7:
+                        self._xfer_unlocked(gcmd, b"\x01\x00\x00")
+                        cur_gain = struct.unpack_from("<H", graw, 5)[0]
+                        if cur_gain < 410:
+                            self._xfer_unlocked(gcmd, b"\x02" + struct.pack("<H", 4096))
             _, after = self._xfer_unlocked(cmd)
             return {
                 "ok": True,
                 "effect": self._decode_effect(cmd, after),
                 "chip": self._read_chip_info_unlocked(),
             }
+
+    def set_reverb_mode(self, mode: str) -> dict[str, Any]:
+        """Switch active hardware reverb (off / 0x8A / 0x8B / 0x8C) and ensure audible routing.
+
+        Automatically unmutes Mic Reverb Gain (0xA4) and Rec Effect Gain (0xA7) and replaces
+        inaudible factory defaults (such as Pro Hall's -70 dB wet/erwet) when engaging reverb.
+        """
+        norm = str(mode or "off").strip().lower()
+        mode_map = {"off": None, "0x8a": 0x8A, "0x8b": 0x8B, "0x8c": 0x8C}
+        if norm not in mode_map:
+            return {"ok": False, "error": f"Invalid reverb mode: {mode}"}
+        target_cmd = mode_map[norm]
+
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+
+            # Always DISABLE the other two reverbs FIRST to free DSP CPU/SRAM before enabling the target
+            for cid in (0x8A, 0x8B, 0x8C):
+                if cid != target_cmd:
+                    self._xfer_unlocked(cid, bytes([0]) + struct.pack("<H", 0))
+            if target_cmd is not None:
+                time.sleep(0.04)
+                self._xfer_unlocked(target_cmd, bytes([0]) + struct.pack("<H", 1))
+
+            if target_cmd is not None:
+                # Ensure both Headphone Monitor (0xA4) and USB Mic Capture (0xA7) effect buses are unmuted & audible
+                for gcmd in (0xA4, 0xA7):
+                    _, graw = self._xfer_unlocked(gcmd)
+                    if len(graw) >= 7:
+                        self._xfer_unlocked(gcmd, b"\x01\x00\x00")
+                        cur_gain = struct.unpack_from("<H", graw, 5)[0]
+                        if cur_gain < 410:
+                            self._xfer_unlocked(gcmd, b"\x02" + struct.pack("<H", 4096))
+
+                if target_cmd == 0x8C:
+                    _, raw = self._xfer_unlocked(0x8C)
+                    if len(raw) >= 21:
+                        wet = struct.unpack_from("<h", raw, 1 + 2 * 2)[0]
+                        if wet <= -50:
+                            self._xfer_unlocked(0x8C, bytes([1]) + struct.pack("<h", -6))
+                            self._xfer_unlocked(0x8C, bytes([2]) + struct.pack("<h", -12))
+                            self._xfer_unlocked(0x8C, bytes([3]) + struct.pack("<h", -16))
+                            self._xfer_unlocked(0x8C, bytes([7]) + struct.pack("<H", 2800))
+                            self._xfer_unlocked(0x8C, bytes([9]) + struct.pack("<H", 100))
+                elif target_cmd == 0x8B:
+                    _, raw = self._xfer_unlocked(0x8B)
+                    if len(raw) >= 17:
+                        wetmix = struct.unpack_from("<H", raw, 1 + 7 * 2)[0]
+                        if wetmix < 20:
+                            self._xfer_unlocked(0x8B, bytes([7]) + struct.pack("<H", 38))
+                elif target_cmd == 0x8A:
+                    _, raw = self._xfer_unlocked(0x8A)
+                    if len(raw) >= 7:
+                        wet_scale = struct.unpack_from("<H", raw, 1 + 2 * 2)[0]
+                        if wet_scale < 20:
+                            self._xfer_unlocked(0x8A, bytes([2]) + struct.pack("<H", 70))
+
+            effects: dict[str, Any] = {}
+            for cid in (0x8A, 0x8B, 0x8C):
+                rcmd, raw = self._xfer_unlocked(cid)
+                if rcmd == cid and raw:
+                    effects[f"0x{cid:02X}"] = self._decode_effect(cid, raw)
+
+            gains: list[dict[str, Any]] = []
+            for gcmd in (0xA4, 0xA7):
+                rcmd, raw = self._xfer_unlocked(gcmd)
+                if rcmd == gcmd and len(raw) >= 7:
+                    gains.append(self._decode_gain(gcmd, raw))
+
+            chip = self._read_chip_info_unlocked()
+            ok = True
+            err = ""
+            if target_cmd is not None:
+                actual_fx = effects.get(f"0x{target_cmd:02X}") or {}
+                if not actual_fx.get("enabled"):
+                    ok = False
+                    if target_cmd == 0x8C:
+                        err = (
+                            "Pro Hall (0x8C) is not compiled/active in this GS3's stock "
+                            "BP1048B2 firmware — use Room (0x8A) or Studio Plate (0x8B)."
+                        )
+                    else:
+                        err = f"{EFFECT_SCHEMAS[target_cmd]['name']} (0x{target_cmd:02X}) refused to enable on the BP1048B2 chip."
+            out: dict[str, Any] = {
+                "ok": ok,
+                "mode": "off" if target_cmd is None else f"0x{target_cmd:02X}",
+                "effects": effects,
+                "gains": gains,
+                "chip": chip,
+            }
+            if err:
+                out["error"] = err
+            return out
 
     def apply_limiter_preset(self, cmd: int, preset_name: str) -> dict[str, Any]:
         """Apply a named anti-clip limiter preset directly to a hardware 3-Band DRC block (0x98/0x99/0x9A)."""

@@ -700,6 +700,22 @@ body {
 }
 .bb-seg-btn:hover { background: var(--bb-layer-hover); color: var(--bb-text-primary); }
 .bb-seg-btn.active { background: var(--bb-brand-60); color: #ffffff; font-weight: 600; }
+.bb-reverb-note {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--bb-text-secondary);
+  background: var(--bb-layer-01);
+  border: 1px solid var(--bb-border-subtle);
+  border-left: 3px solid var(--bb-brand-60);
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+.bb-reverb-bus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
 .bb-reverb-body { margin-top: 10px; }
 
 /* ---- BUTTONS, TOGGLES & INPUTS ---- */

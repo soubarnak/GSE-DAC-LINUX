@@ -266,16 +266,18 @@ class DashboardApp:
         if action_id == "dsp:toggle_reverb":
             st = self.hw_dsp.get_full_state()
             fx_map = {e["cmd"]: e["enabled"] for e in st.get("effects", [])}
-            seq = [None, 0x8A, 0x8B, 0x8C]
+            seq = ["off", "0x8A", "0x8B"]
             cur_idx = 0
-            for i, cid in enumerate(seq):
-                if cid is not None and fx_map.get(cid):
+            for i, mode_str in enumerate(seq):
+                if mode_str != "off" and fx_map.get(int(mode_str, 16)):
                     cur_idx = i
                     break
             nxt = seq[(cur_idx + 1) % len(seq)]
-            for cid in (0x8A, 0x8B, 0x8C):
-                self.hw_dsp.set_effect_param(cid, 0, 1 if cid == nxt else 0)
-            return {"ok": True, "action": action_id, "hw_dsp": self.hw_dsp.get_full_state()}
+            res = self.hw_dsp.set_reverb_mode(nxt)
+            res["hw_dsp"] = self._refresh_hw_cache()
+            res["offload"] = self.get_offload_metrics()
+            res["action"] = action_id
+            return res
 
         if action_id == "dsp:cycle_limiter":
             names = list(LIMITER_PRESETS.keys())
@@ -569,6 +571,14 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 if res.get("ok"):
                     app._refresh_hw_cache()
                     res["offload"] = app.get_offload_metrics()
+                self._send_json(res)
+                return
+
+            if path == "/api/hw-dsp/reverb-mode":
+                mode = str(body.get("mode", "off"))
+                res = app.hw_dsp.set_reverb_mode(mode)
+                res["hw_dsp"] = app._refresh_hw_cache()
+                res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
 

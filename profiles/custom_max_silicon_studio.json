@@ -2,7 +2,7 @@
   "format": "gse-dac-mvsilicon-profile-v1",
   "name": "custom_max_silicon_studio",
   "notes": "Max Silicon BP1048B2 studio profile: 8-band Music EQ + 3-Band Multiband Anti-Clip Limiter + Virtual Bass + Exciter + Subtle 3D + Broadcast Mic NS/Howling/FreqShift + Plate Reverb + Abbey Road Reverb EQ + Mic/Rec 3-Band DRCs",
-  "created_at": "2026-12-27T12:16:17+0530",
+  "created_at": "2026-12-27T12:32:58+0530",
   "chip": {
     "vendor": "MVSILICON",
     "chip_id_hex": "0x20",
@@ -10,7 +10,7 @@
     "protocol_version": "1.2"
   },
   "slot_count": 48,
-  "sha256": "bd23a242a5990329a8bba21a3f00eccd2a4e37e1e50d7a99b822335fa7ed602d",
+  "sha256": "5e2c14e53fc589e9eae4ba98e033d53e7b5bb787deec00b6b4b83be40d4671ee",
   "slot_names": {
     "0x81": "Music Noise Suppressor",
     "0x82": "Mic Noise Suppressor",
@@ -72,8 +72,8 @@
     "0x88": "ff 00 00 c8 00 96 00",
     "0x89": "ff 00 00 40 1f 2c 39 dc 00 00 00",
     "0x8A": "ff 00 00 3c 00 46 00 64 00 4b 00 3c 00 00 00",
-    "0x8B": "ff 01 00 e0 2e 01 00 2c 01 3c 00 32 00 f8 11 12 00",
-    "0x8C": "ff 00 00 f6 ff ba ff ba ff a0 00 46 00 28 00 80 0c 14 00 64 00 23 00 46 00 68 42 58 1b f4 01 0f 00 10 27",
+    "0x8B": "ff 01 00 e0 2e 01 00 2c 01 3c 00 37 00 f8 11 26 00",
+    "0x8C": "ff 00 00 fa ff f4 ff f0 ff a0 00 46 00 28 00 f0 0a 14 00 64 00 23 00 46 00 68 42 58 1b f4 01 0f 00 10 27",
     "0x8D": "ff 01 00 08 17",
     "0x8E": "ff 00 00 46 00",
     "0x8F": "ff 00 00 64 00",
@@ -100,7 +100,7 @@
     "0xA4": "ff 01 00 00 00 00 10",
     "0xA5": "ff 01 00 00 00 00 10",
     "0xA6": "ff 01 00 00 00 00 10",
-    "0xA7": "ff 01 00 01 00 00 10",
+    "0xA7": "ff 01 00 00 00 00 10",
     "0xA8": "ff 01 00 00 00 00 10",
     "0xA9": "ff 01 00 00 00 1d 04",
     "0xAA": "ff 01 00 00 00 25 11",

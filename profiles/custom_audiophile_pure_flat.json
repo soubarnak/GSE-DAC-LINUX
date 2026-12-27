@@ -2,7 +2,7 @@
   "format": "gse-dac-mvsilicon-profile-v1",
   "name": "custom_audiophile_pure_flat",
   "notes": "Bit-clean Reference DAC: bypasses factory Music V-EQ, Exciter, Virtual Bass & Music Noise Gate; unity 0.0 dB internal gains",
-  "created_at": "2026-12-27T12:16:17+0530",
+  "created_at": "2026-12-27T12:32:58+0530",
   "chip": {
     "vendor": "MVSILICON",
     "chip_id_hex": "0x20",

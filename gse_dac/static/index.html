@@ -269,13 +269,20 @@
         <div class="bb-module-stack" id="mic-noise-fx"></div>
 
         <!-- Unified Hardware Reverb & Echo Deck -->
-        <div class="bb-subhead" style="margin-top:14px;">Hardware Reverb &amp; Echo Engine</div>
+        <div class="bb-subhead" style="margin-top:14px;">Hardware Reverb &amp; Echo Engine · MIC INPUT ONLY</div>
         <div class="bb-module bb-reverb-deck">
+          <div class="bb-reverb-note">
+            Runs on the GS3's 3.5mm Microphone bus (headphone monitoring + USB mic recording). Stock BP1048B2 firmware does not route USB Music playback into hardware reverb.
+          </div>
           <div class="bb-reverb-tabs" id="reverb-mode-tabs">
             <button type="button" class="bb-seg-btn" data-reverb="off" data-tip-title="Reverb Off" data-tip="Bypass all three hardware reverb engines on the microphone path.">Off</button>
             <button type="button" class="bb-seg-btn" data-reverb="0x8A" data-tip-title="Room Reverb (0x8A)" data-tip="Lightweight classic room reverb with Dry, Wet, Width, Room Size, and Damping.">Room</button>
             <button type="button" class="bb-seg-btn" data-reverb="0x8B" data-tip-title="Studio Plate Reverb (0x8B)" data-tip="Lush studio plate reverb with modulation, diffusion, decay, pre-delay, and HF damping.">Plate</button>
-            <button type="button" class="bb-seg-btn" data-reverb="0x8C" data-tip-title="Pro Hall Reverb (0x8C)" data-tip="Flagship 16-parameter algorithmic hall reverb with RT60 up to 15s, early reflections, wander, and spin.">Pro Hall</button>
+            <button type="button" class="bb-seg-btn" data-reverb="0x8C" disabled data-tip-title="Pro Hall Reverb (0x8C — N/A in Stock FW)" data-tip="Not compiled/active in this GS3's stock BP1048B2 firmware (readback always stays disabled). Use Room (0x8A) or Studio Plate (0x8B).">Pro Hall (N/A)</button>
+          </div>
+          <div class="bb-reverb-bus-bar">
+            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-rev-mon-bus" data-tip-title="Headphone Monitor Reverb Bus (0xA4)" data-tip="Unmutes/mutes hardware reverb & echo sent to the 3.5mm headphone monitor output on the GS3.">Headphone Monitor (0xA4): --</button>
+            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-rev-usb-bus" data-tip-title="USB Mic Capture Effect Bus (0xA7)" data-tip="Unmutes/mutes hardware reverb & echo sent over USB to recording apps (OBS, Discord, Audacity, PipeWire).">USB Mic Capture (0xA7): --</button>
           </div>
           <div id="active-reverb-controls" class="bb-reverb-body"></div>
           <div id="mic-echo-host" style="margin-top:10px;"></div>
