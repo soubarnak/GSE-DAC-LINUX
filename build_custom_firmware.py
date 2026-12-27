@@ -311,6 +311,153 @@ def build_all() -> list[Path]:
         )
     )
 
+    # ------------------------------------------------------------------
+    # 5. FLAGSHIP MAX SILICON: custom_max_silicon_studio.json
+    # ------------------------------------------------------------------
+    b5 = copy.deepcopy(base["blocks"])
+    # Music Path: Full multiband mastering + sculpted 8-band EQ + Virtual Bass + Exciter + subtle 3D
+    _set_words(b5, 0x81, {0: ("H", 0)})  # Disable harsh -65 dB Music Noise Gate
+    _set_eq(
+        b5,
+        0x9B,  # Music Out EQ (8 active bands, pregain -1.0 dB)
+        enabled=True,
+        pregain_db=-1.0,
+        bands=[
+            (True, 4, 28, 0.70, 0.0),      # Sub-sonic HPF
+            (True, 1, 72, 0.70, 2.5),      # Tight sub-bass shelf
+            (True, 0, 250, 1.40, -1.2),    # Clean low-mid mud
+            (True, 0, 950, 1.10, 0.5),     # Natural vocal body
+            (True, 0, 2800, 1.35, 1.2),    # Presence clarity
+            (True, 0, 5500, 2.20, -0.8),   # Anti-sibilance polish
+            (True, 2, 10500, 0.70, 1.8),   # Smooth studio air
+            (True, 3, 19500, 0.70, 0.0),   # Ultrasonic LPF
+        ],
+    )
+    _set_words(
+        b5,
+        0x98,  # 3-Band Multiband Anti-Clip Limiter (mode=4, fc=280 Hz)
+        {
+            0: ("H", 1),
+            1: ("H", 280),
+            2: ("H", 4),
+            5: ("h", -550),   # Low -5.5 dB
+            6: ("h", -450),   # High -4.5 dB
+            7: ("h", -120),   # Full Brickwall Ceiling -1.2 dB
+            8: ("H", 5),
+            9: ("H", 4),
+            10: ("H", 80),
+            11: ("H", 10),
+            12: ("H", 6),
+            13: ("H", 2),
+            14: ("H", 280),
+            15: ("H", 180),
+            16: ("H", 140),
+            17: ("H", 4200),
+            18: ("H", 4096),
+        },
+    )
+    _set_words(b5, 0x93, {0: ("H", 1), 1: ("H", 68), 2: ("H", 24), 3: ("H", 1)})  # Enhanced Virtual Bass
+    _set_words(b5, 0x94, {0: ("H", 0)})  # Classic Virtual Bass off
+    _set_words(b5, 0x96, {0: ("H", 1), 1: ("H", 3400), 2: ("H", 100), 3: ("H", 18)})  # Exciter air
+    _set_words(b5, 0x92, {0: ("H", 1), 1: ("H", 28)})  # Subtle 28% Music 3D soundstage
+    _set_gain_db(b5, 0xA1, -1.0, muted=False)  # Music Out Gain headroom
+
+    # Mic & Recording Path: Broadcast NS + Howling + Freq Shifter + Plate Reverb + Abbey Road EQ + 3-Band DRCs
+    _set_words(
+        b5,
+        0x82,
+        {0: ("H", 1), 1: ("h", -4500), 2: ("H", 4), 3: ("H", 2), 4: ("H", 90)},
+    )
+    _set_words(b5, 0x84, {0: ("H", 1), 1: ("H", 1)})  # Anti-Howling Detector
+    _set_words(b5, 0x83, {0: ("H", 1), 1: ("H", 2)})  # 2 Hz Anti-Feedback Freq Shifter
+    _set_words(b5, 0x89, {0: ("H", 0)})
+    _set_words(b5, 0x8A, {0: ("H", 0)})
+    _set_words(b5, 0x8C, {0: ("H", 0)})
+    _set_words(
+        b5,
+        0x8B,  # Studio Plate Reverb
+        {
+            0: ("H", 1),
+            1: ("H", 12000),
+            2: ("H", 1),
+            3: ("H", 300),
+            4: ("H", 60),
+            5: ("H", 50),
+            6: ("H", 4600),
+            7: ("H", 18),
+        },
+    )
+    _set_eq(
+        b5,
+        0x9E,  # Abbey Road Reverb EQ (220 Hz HPF + 6500 Hz LPF)
+        enabled=True,
+        pregain_db=0.0,
+        bands=[
+            (True, 4, 220, 0.70, 0.0),
+            (True, 3, 6500, 0.70, 0.0),
+        ],
+    )
+    _set_eq(
+        b5,
+        0x9F,  # Mic Out EQ (broadcast polish)
+        enabled=True,
+        pregain_db=0.0,
+        bands=[
+            (True, 4, 85, 0.70, 0.0),
+            (True, 0, 240, 1.40, -2.0),
+            (True, 0, 1800, 1.20, 1.5),
+            (True, 0, 3400, 1.30, 2.5),
+            (True, 0, 6500, 2.50, -1.0),
+            (True, 2, 10000, 0.70, 1.5),
+        ],
+    )
+    _set_words(
+        b5,
+        0x99,  # 3-Band Broadcast Vocal Compressor (mode=4, fc=300 Hz)
+        {
+            0: ("H", 1),
+            1: ("H", 300),
+            2: ("H", 4),
+            5: ("h", -1100),  # Low -11 dB
+            6: ("h", -1000),  # High -10 dB
+            7: ("h", -200),   # Full ceiling -2.0 dB
+            8: ("H", 3),
+            9: ("H", 3),
+            10: ("H", 40),
+            11: ("H", 10),
+            12: ("H", 8),
+            13: ("H", 2),
+            14: ("H", 200),
+            15: ("H", 160),
+            16: ("H", 120),
+            17: ("H", 4500),
+            18: ("H", 4096),
+        },
+    )
+    _set_eq(
+        b5,
+        0xA0,  # Rec Out EQ
+        enabled=True,
+        pregain_db=0.0,
+        bands=[
+            (True, 4, 80, 0.70, 0.0),
+            (True, 2, 9000, 0.70, 1.0),
+        ],
+    )
+    _set_words(b5, 0x9A, {0: ("H", 0)})  # Keep Rec DRC off so total BP1048B2 DSP stays in optimal 75-88% zone
+    _set_gain_db(b5, 0xA4, 0.0, muted=False)  # Mic Reverb Gain unity
+    outputs.append(
+        (
+            "custom_max_silicon_studio.json",
+            _finalize(
+                base,
+                "custom_max_silicon_studio",
+                "Max Silicon BP1048B2 studio profile: 8-band Music EQ + 3-Band Multiband Anti-Clip Limiter + Virtual Bass + Exciter + Subtle 3D + Broadcast Mic NS/Howling/FreqShift + Plate Reverb + Abbey Road Reverb EQ + Mic/Rec 3-Band DRCs",
+                b5,
+            ),
+        )
+    )
+
     written_paths: list[Path] = []
     for fname, prof in outputs:
         ok, vmsg, _ = dsp.validate_profile(prof)

@@ -456,3 +456,139 @@ class HIDButtonMonitor:
             self.error = str(exc)
         finally:
             self.active = False
+
+
+class SystemOffloadMonitor:
+    """Lightweight /proc-based monitor measuring real host system & PipeWire audio CPU vs. DSP offload."""
+
+    # Estimated single-core laptop CPU% saved per active 48 kHz stereo hardware DSP module
+    _FX_CPU_COST = {
+        0x8C: 2.40,  # Mic Pro Reverb (16-param studio hall)
+        0x8B: 1.80,  # Mic Plate Reverb
+        0x8A: 1.20,  # Mic Room Reverb
+        0x89: 0.45,  # Mic Echo
+        0x81: 0.50,  # Music Noise Suppressor
+        0x82: 0.50,  # Mic Noise Suppressor
+        0x83: 0.45,  # Mic Freq Shifter
+        0x84: 0.45,  # Mic Howling Detector
+        0x8D: 0.10,  # Mic Silence Detector
+    }
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._clk_tck = float(os.sysconf(os.sysconf_names.get("SC_CLK_TCK", "SC_CLK_TCK")))
+        self._ncpu = os.cpu_count() or 1
+        self._prev_ts = 0.0
+        self._prev_total = 0
+        self._prev_idle = 0
+        self._prev_audio_ticks = 0
+        self._sys_cpu_pct = 0.0
+        self._audio_cpu_pct = 0.0
+        self._sample_proc()
+
+    def _read_proc_stat(self) -> tuple[int, int]:
+        try:
+            line = Path("/proc/stat").read_text().splitlines()[0]
+            parts = [int(x) for x in line.split()[1:9]]
+            total = sum(parts)
+            idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+            return total, idle
+        except Exception:
+            return 0, 0
+
+    def _read_audio_ticks(self) -> int:
+        ticks = 0
+        proc_dir = Path("/proc")
+        try:
+            for entry in proc_dir.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                comm_f = entry / "comm"
+                if not comm_f.exists():
+                    continue
+                try:
+                    comm = comm_f.read_text(errors="ignore").strip().lower()
+                except OSError:
+                    continue
+                if comm in ("pipewire", "wireplumber") or comm.startswith("pw-"):
+                    try:
+                        stat_txt = (entry / "stat").read_text(errors="ignore")
+                        rparen = stat_txt.rfind(")")
+                        if rparen != -1:
+                            fields = stat_txt[rparen + 2 :].split()
+                            # utime = fields[11], stime = fields[12]
+                            ticks += int(fields[11]) + int(fields[12])
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return ticks
+
+    def _sample_proc(self) -> tuple[float, float]:
+        now = time.monotonic()
+        total, idle = self._read_proc_stat()
+        audio_ticks = self._read_audio_ticks()
+        if self._prev_ts > 0 and now - self._prev_ts >= 0.25:
+            dt = now - self._prev_ts
+            d_total = total - self._prev_total
+            d_idle = idle - self._prev_idle
+            if d_total > 0:
+                self._sys_cpu_pct = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
+            d_audio = max(0, audio_ticks - self._prev_audio_ticks)
+            # Single-core percentage consumed by the laptop audio stack
+            self._audio_cpu_pct = max(0.0, min(100.0 * self._ncpu, (d_audio / self._clk_tck) / dt * 100.0))
+            self._prev_ts = now
+            self._prev_total = total
+            self._prev_idle = idle
+            self._prev_audio_ticks = audio_ticks
+        elif self._prev_ts == 0:
+            self._prev_ts = now
+            self._prev_total = total
+            self._prev_idle = idle
+            self._prev_audio_ticks = audio_ticks
+        return self._sys_cpu_pct, self._audio_cpu_pct
+
+    def compute_offload(self, hw_dsp_state: dict[str, Any] | None, sw_dsp_enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            sys_pct, audio_pct = self._sample_proc()
+
+        chip = (hw_dsp_state or {}).get("chip") or {}
+        dsp_used_mhz = int(chip.get("dsp_clock_used_mhz", 0) or 0)
+        dsp_max_mhz = int(chip.get("dsp_clock_max_mhz", 240) or 240)
+        dsp_used_pct = int(chip.get("dsp_cpu_used_pct", 0) or 0)
+
+        effects = (hw_dsp_state or {}).get("effects") or []
+        drcs = (hw_dsp_state or {}).get("drcs") or []
+        eqs = (hw_dsp_state or {}).get("eqs") or {}
+
+        hw_fx_count = 0
+        est_saved = 0.0
+        for e in effects:
+            if e.get("enabled"):
+                hw_fx_count += 1
+                est_saved += self._FX_CPU_COST.get(int(e.get("cmd", 0)), 0.40)
+
+        hw_drc_count = sum(1 for d in drcs if d.get("enabled"))
+        est_saved += hw_drc_count * 0.70
+
+        eq_vals = eqs.values() if isinstance(eqs, dict) else eqs
+        hw_eq_count = sum(1 for eq in eq_vals if eq.get("enabled"))
+        est_saved += hw_eq_count * 0.35
+
+        hw_active = hw_fx_count + hw_drc_count + hw_eq_count
+        sw_active = 12 if sw_dsp_enabled else 0
+        total_active = hw_active + sw_active
+        offload_pct = round(hw_active * 100 / total_active) if total_active > 0 else 0
+
+        return {
+            "system_cpu_pct": round(sys_pct, 1),
+            "host_audio_cpu_pct": round(audio_pct, 2),
+            "host_cpu_cores": self._ncpu,
+            "dsp_used_mhz": dsp_used_mhz,
+            "dsp_max_mhz": dsp_max_mhz,
+            "dsp_used_pct": dsp_used_pct,
+            "hw_active_modules": hw_active,
+            "sw_active_modules": sw_active,
+            "offload_pct": offload_pct,
+            "est_core_saved_pct": round(est_saved, 1),
+        }

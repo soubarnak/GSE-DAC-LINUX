@@ -1,16 +1,214 @@
+/* ==========================================================================
+   Bongbetic GSE-DAC Studio Console — Tactile Rotary Knobs, Vertical Meters,
+   Hover Descriptions, Limiter Presets, Simple / Advanced Modes
+   ========================================================================== */
+
 const state = {
   hw: null,
   profiles: null,
   selectedEqHex: "0x9B",
+  selectedLimiterCmd: 0x98,
   activeReverb: "off",
+  keymap: null,
+  lastKeyTs: "",
   dsp: null,
   mixer: null,
   clipLatched: false,
   draggingMixer: false,
+  hoverKnobEnabled: true,
+  alsaWheelCapture: false,
+  hoveredMeta: null,
+  focusedMetric: null,
+  pinnedMetric: null,
 };
+
+const liveControlRegistry = new Map();
+let focusLeaveTimer = null;
 
 const paramTimers = {};
 let dspTimer = null;
+
+/* ==================== RICH HOVER DESCRIPTIONS ==================== */
+
+const PARAM_TIPS = {
+  // Music FX
+  intensity: "Controls how strongly this hardware DSP processor shapes your audio signal.",
+  fc: "Crossover / cutoff frequency in Hz where the hardware filter begins acting.",
+  f_cut: "High-frequency threshold above which the harmonic exciter adds crisp air and presence.",
+  dry: "Level of the untouched original signal mixed back into the output.",
+  wet: "Level of the processed effect signal mixed into the output.",
+  // Noise Suppression
+  threshold: "Level below which the noise gate reduces background hiss/fan noise. Raise slightly if room noise leaks through; lower if soft words clip.",
+  ratio: "How strongly noise below the threshold is attenuated (e.g. 4:1 = gentle, 8:1+ = aggressive).",
+  attack: "How quickly (ms) the noise gate clamps down once sound drops below the threshold.",
+  release: "How smoothly (ms) the gate re-opens and fades back to full level. Too fast sounds choppy.",
+  delta_f: "Subtle frequency shift (Hz) applied to the mic to prevent loudspeaker feedback/howling.",
+  suppression_mode: "Howling detector aggressiveness mode (0=Off/Light, 1=Normal, 2=Strong).",
+  level: "Live amplitude threshold readout for the hardware silence detector.",
+  // Reverb & Echo
+  dry_scale: "Original dry microphone level inside the room reverb mixer.",
+  wet_scale: "Amount of simulated room reflection tail added to your voice.",
+  width_scale: "Stereo spread of the reverb reflections from mono (0%) to wide (100%).",
+  roomsize_scale: "Virtual acoustic room dimensions — higher values create longer, larger spaces.",
+  damping_scale: "High-frequency absorption of the virtual room walls (higher = warmer, darker tail).",
+  highcut_freq: "Removes harsh upper frequencies above this Hz before entering the plate reverb.",
+  predelay: "Brief gap between your dry voice and the reverb tail, preserving vocal intelligibility.",
+  diffusion: "Smoothness/density of early reflections (higher = silky plate, lower = distinct echoes).",
+  decay: "Duration of the plate reverb tail before fading out.",
+  highfreq_damping: "Frequency where high-end energy decays faster than low mids inside the plate.",
+  wetdrymix: "Overall balance between dry vocal (0%) and lush plate reverb (100%).",
+  erwet: "Volume of the initial early wall reflections that define the sense of space.",
+  erfactor: "Scales the spacing and timing density of early room reflections.",
+  erwidth: "Stereo width of the early reflections field.",
+  ertolate: "Crossfade balance between early reflections and the smooth late reverb tail.",
+  rt60: "Time in milliseconds for the hall reverb to decay by 60 dB (longer = cathedral space).",
+  delay: "Delay time in milliseconds between the original signal and its reflection/echo.",
+  width: "Stereo width of the late reverb tail.",
+  wander: "Subtle pitch modulation inside the reverb tank to prevent metallic ringing.",
+  spin: "Rate of chorus modulation moving inside the reverb tail.",
+  inputlpf: "Low-pass filter smoothing the signal before it enters the reverb tank.",
+  damplpf: "Controls how fast high frequencies fade inside the hall reverb tail.",
+  basslpf: "Upper frequency boundary for the low-end reverb bass boost.",
+  bassb: "Adds extra warmth and low-end fullness to the reverb decay.",
+  outputlpf: "Final warmth filter on the wet reverb output.",
+  attenuation: "Echo feedback amount — higher % produces more repeating echo trails.",
+  // Limiter / DRC
+  thresh_full: "Master ceiling in dB. Peaks above this level are caught by the hardware limiter to prevent 16-bit DAC clipping.",
+  thresh_low: "Compression threshold in dB for bass frequencies below the crossover point.",
+  thresh_high: "Compression threshold in dB for mid/high frequencies above the crossover point.",
+  ratio_full: "Master limiting ratio. Use 4:1 for gentle glue, 10:1 for smooth mastering, or 60–100:1 for brickwall anti-clip.",
+  ratio_low: "Compression ratio applied to the low-frequency band.",
+  ratio_high: "Compression ratio applied to the mid/high-frequency band.",
+  attack_full: "How fast (ms) the master limiter reacts to loud peaks. 2–5 ms catches fast transients before clipping.",
+  attack_low: "Attack time (ms) for the bass compressor band.",
+  attack_high: "Attack time (ms) for the mid/high compressor band.",
+  release_full: "How smoothly (ms) loudness recovers after a peak drops back below threshold.",
+  release_low: "Release time (ms) for the bass compressor band.",
+  release_high: "Release time (ms) for the mid/high compressor band.",
+  pregain_1: "Input drive multiplier into the hardware DRC (1.0x = unity).",
+  pregain_2: "Secondary makeup gain multiplier after DRC compression (1.0x = unity).",
+  mode: "DRC band architecture: 0 = full-band master limiter, 4 = full 3-band multiband split + master limiter.",
+  // Voice & Chorus
+  delay_length: "Chorus delay time in ms for thickening the stereo image.",
+  mod_depth: "How deeply the chorus LFO sweeps the delayed pitch.",
+  mod_rate: "Speed (Hz) of the chorus modulation wave.",
+  feedback: "Internal recirculation amount inside the chorus delay line.",
+  semitone: "Pitch transposition amount in semitones.",
+  key: "Musical root note index used by hardware Auto-Tune.",
+  snap_mode: "How aggressively Auto-Tune pulls vocals to the nearest note.",
+  pitch_ratio: "Vocal pitch shift percentage (100% = normal, <100% = deeper, >100% = higher).",
+  formant_ratio: "Vocal tract character shift (adjust independently from pitch for natural or stylized voices).",
+  delay_samples: "Music path delay offset measured in audio samples (48 samples = 1 ms @ 48 kHz).",
+};
+
+const GAIN_TIPS = {
+  "Music Out Gain": "Final hardware digital output gain for the Music playback bus before DAC conversion.",
+  "Mic Bypass Gain": "Direct dry microphone monitoring level before effects.",
+  "Mic Echo Gain": "Hardware send/return level for the Mic Echo engine.",
+  "Mic Reverb Gain": "Hardware return level for the active Mic Reverb engine (Room / Plate / Pro Hall).",
+  "Mic Out Gain": "Master output trim for the microphone bus.",
+  "Rec Bypass Gain": "Dry microphone level routed to USB recording.",
+  "Rec Effect Gain": "Wet reverb/echo level routed to USB recording.",
+  "Rec Music Gain": "Music loopback level mixed into USB recording.",
+  "Rec Effect Remind Gain": "Prompt/effect reminder mix into USB recording.",
+  "Rec Out Gain": "Master output trim for the USB recording capture interface.",
+  "Key Remind Gain": "Volume of hardware button-press confirmation tones.",
+  "Effect Remind Gain": "Volume of hardware mode-switch reminder tones.",
+  "I2S0 In Gain": "Hardware digital input trim for the internal I2S0 bus.",
+  "I2S1 In Gain": "Hardware digital input trim for the internal I2S1 bus.",
+  "USB In Gain": "Live USB Audio Class playback input gain (automatically tracks ALSA volume).",
+  "SPDIF In Gain": "Hardware digital input trim for the SPDIF receiver.",
+};
+
+const FRIENDLY_NAMES = {
+  "custom_max_silicon_studio.json": "Max Silicon",
+  "custom_expanded_studio_master.json": "Studio Master",
+  "custom_hall_reverb_vocal.json": "Hall Reverb",
+  "custom_gaming_3d_fps.json": "Gaming 3D",
+  "custom_audiophile_pure_flat.json": "Pure Flat",
+  "factory_backup.json": "Factory Stock",
+};
+
+const MODULE_TIPS = {
+  0x92: "Hardware stereo widening processor for headphones and desktop speakers.",
+  0x93: "Harmonic sub-bass synthesizer that adds rich deep bass without booming the DAC.",
+  0x94: "Classic BP10xx psychoacoustic virtual bass algorithm.",
+  0x96: "Adds subtle high-frequency harmonics for extra clarity and sparkle on dull recordings.",
+  0x81: "Downward expander on Music playback. Keep OFF for pure audiophile detail at low volumes.",
+  0x82: "Real-time hardware downward expander/gate that silences room hiss and laptop fans between phrases.",
+  0x83: "Shifts mic frequency slightly (1–10 Hz) to break acoustic feedback loops.",
+  0x84: "Automatically detects and notches piercing microphone howling frequencies.",
+  0x8D: "Hardware silence detector with live amplitude readout.",
+  0x89: "Hardware delay/echo engine with adjustable LPF cutoff, feedback %, and delay ms.",
+  0x91: "Stereo modulation chorus processor for thickening instrument or synth playback.",
+  0x8F: "Phase-cancellation vocal cut filter for karaoke/instrumental listening.",
+  0x95: "Sample-accurate hardware delay line on the music output bus.",
+  0x97: "Inverts audio polarity by 180° for speaker phase alignment.",
+  0x8E: "Shifts music playback pitch up or down without changing tempo.",
+  0x86: "Real-time hardware pitch correction snapping mic vocals to a chosen key.",
+  0x87: "Adjusts vocal pitch and formant character in real time.",
+  0x88: "Enhanced dual-ratio pitch and formant voice changer.",
+  0x85: "Simple semitone pitch shifter for microphone audio.",
+};
+
+/* ==================== SHARED HOVER TOOLTIP ENGINE ==================== */
+
+function initTooltipEngine() {
+  const tip = document.getElementById("bb-tooltip");
+  const tipTitle = document.getElementById("bb-tooltip-title");
+  const tipBody = document.getElementById("bb-tooltip-body");
+
+  let activeTarget = null;
+
+  const positionTip = (el) => {
+    const r = el.getBoundingClientRect();
+    tip.classList.add("show");
+    tip.setAttribute("aria-hidden", "false");
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    let left = r.left + r.width / 2 - tw / 2;
+    let top = r.top - th - 10;
+    if (top < 8) top = r.bottom + 10;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  };
+
+  document.addEventListener("pointerover", (e) => {
+    const el = e.target.closest("[data-tip]");
+    if (!el || el === activeTarget) return;
+    activeTarget = el;
+    tipTitle.textContent = el.dataset.tipTitle || "";
+    tipBody.textContent = el.dataset.tip || "";
+    positionTip(el);
+  });
+
+  document.addEventListener("pointerout", (e) => {
+    if (!activeTarget) return;
+    const to = e.relatedTarget;
+    if (to && activeTarget.contains(to)) return;
+    activeTarget = null;
+    tip.classList.remove("show");
+    tip.setAttribute("aria-hidden", "true");
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const el = e.target.closest("[data-tip]");
+    if (!el) return;
+    activeTarget = el;
+    tipTitle.textContent = el.dataset.tipTitle || "";
+    tipBody.textContent = el.dataset.tip || "";
+    positionTip(el);
+  });
+
+  document.addEventListener("focusout", () => {
+    activeTarget = null;
+    tip.classList.remove("show");
+    tip.setAttribute("aria-hidden", "true");
+  });
+}
+
+/* ==================== HELPERS ==================== */
 
 function showToast(msg) {
   const el = document.getElementById("toast");
@@ -33,7 +231,18 @@ function dbToPct(db) {
   return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
 }
 
-/* ==================== THEME (CARBON g100 / WHITE) ==================== */
+function formatKnobValue(v, unit, scale) {
+  if (Math.abs(v) >= 1000 && (unit === "Hz" || unit === "ms" || unit === "smp")) {
+    if (unit === "Hz") return `${(v / 1000).toFixed(1)}k`;
+    return `${Math.round(v)}${unit === "ms" ? "ms" : ""}`;
+  }
+  const num = scale > 1 ? Number(v).toFixed(1) : Math.round(v);
+  if (unit === "dB" || unit === "%" || unit === "x" || unit === ":1") return `${num}${unit}`;
+  if (unit === "Hz" || unit === "ms") return `${num}${unit}`;
+  return `${num}`;
+}
+
+/* ==================== THEME & SIMPLE/ADVANCED MODE ==================== */
 
 function applyTheme(theme) {
   const t = theme === "white" ? "white" : "g100";
@@ -44,18 +253,141 @@ function applyTheme(theme) {
   drawHardwareEqCurves();
 }
 
-/* ==================== METERS & HEADER TELEMETRY ==================== */
+function applyUiMode(mode) {
+  const m = mode === "advanced" ? "advanced" : "simple";
+  document.documentElement.setAttribute("data-ui-mode", m);
+  localStorage.setItem("bb_gs3_ui_mode", m);
+  document.querySelectorAll(".bb-mode-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === m);
+  });
+  // If switching back to Simple while on an Advanced dock tab, switch dock back to EQ Studio
+  if (m === "simple") {
+    const activeTab = document.querySelector(".bb-dock-tab.active");
+    if (activeTab && activeTab.classList.contains("adv-only")) {
+      activateDock("eq-studio");
+    }
+  }
+  // Re-render Pro Hall / Limiter knobs so Simple shows concise curated knobs & Advanced shows all
+  if (state.hw && state.hw.available) {
+    renderLimiterStrip();
+    const fxByCmd = Object.fromEntries((state.hw.effects || []).map((e) => [e.cmd, e]));
+    renderReverbDeck(fxByCmd);
+  }
+}
+
+/* ==================== VERTICAL LED VU & 24-SEG DSP METERS ==================== */
+
+const VU_SEG_COUNT = 20;
+const DSP_SEG_COUNT = 24;
+
+function buildMeterSegments() {
+  ["vu-leds-l", "vu-leds-r"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el || el.childElementCount > 0) return;
+    for (let i = 0; i < VU_SEG_COUNT; i++) {
+      const s = document.createElement("div");
+      s.className = "bb-vu-seg";
+      el.appendChild(s);
+    }
+  });
+  const dspBar = document.getElementById("dsp-led-bar");
+  if (dspBar && dspBar.childElementCount === 0) {
+    for (let i = 0; i < DSP_SEG_COUNT; i++) {
+      const s = document.createElement("div");
+      s.className = "bb-led-seg";
+      dspBar.appendChild(s);
+    }
+  }
+}
+
+function updateVuColumn(ledsId, peakId, numId, rmsDb, peakDb) {
+  const host = document.getElementById(ledsId);
+  if (!host) return;
+  const pct = dbToPct(rmsDb);
+  const lit = Math.round((pct / 100) * VU_SEG_COUNT);
+  const segs = host.children;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (i < lit) {
+      s.className = i >= 17 ? "bb-vu-seg on-hot" : i >= 13 ? "bb-vu-seg on-mid" : "bb-vu-seg on-low";
+    } else {
+      s.className = "bb-vu-seg";
+    }
+  }
+  const peakEl = document.getElementById(peakId);
+  if (peakEl) peakEl.style.bottom = `${Math.min(98, dbToPct(peakDb))}%`;
+  const numEl = document.getElementById(numId);
+  if (numEl) numEl.textContent = rmsDb <= -59.5 ? "-60" : rmsDb.toFixed(0);
+}
 
 function updateMeters(levels) {
   if (!levels) return;
-  document.getElementById("meter-l").style.width = `${dbToPct(levels.left_rms_db)}%`;
-  document.getElementById("meter-r").style.width = `${dbToPct(levels.right_rms_db)}%`;
-  document.getElementById("peak-l").style.left = `${dbToPct(levels.left_peak_db)}%`;
-  document.getElementById("peak-r").style.left = `${dbToPct(levels.right_peak_db)}%`;
-  document.getElementById("db-lr").textContent =
-    `${levels.left_rms_db.toFixed(1)} / ${levels.right_rms_db.toFixed(1)}`;
+  updateVuColumn("vu-leds-l", "peak-l", "db-l", levels.left_rms_db, levels.left_peak_db);
+  updateVuColumn("vu-leds-r", "peak-r", "db-r", levels.right_rms_db, levels.right_peak_db);
   if (levels.clip) state.clipLatched = true;
   document.getElementById("clip-badge").classList.toggle("hot", state.clipLatched);
+}
+
+function updateDspUtilizationMeter(chip) {
+  if (!chip) return;
+  const pct = Math.max(0, Math.min(100, Number(chip.dsp_cpu_used_pct || 0)));
+  const free = Math.max(0, 100 - pct);
+  const usedMhz = chip.dsp_clock_used_mhz ?? Math.round((pct / 100) * 240);
+  const maxMhz = chip.dsp_clock_max_mhz ?? 240;
+
+  document.getElementById("dsp-cpu-pct").textContent = String(pct);
+  document.getElementById("dsp-mhz").textContent = `${usedMhz} / ${maxMhz} MHz`;
+  document.getElementById("dsp-free-pct").textContent = `${free}%`;
+  document.getElementById("pill-chip").textContent = `${chip.vendor} BP1048B2 · SDK v${chip.sdk_version}`;
+
+  if (typeof chip.active_module_count === "number") {
+    document.getElementById("dsp-active-mods").textContent = `${chip.active_module_count} / 48`;
+  }
+
+  const badge = document.getElementById("dsp-zone-badge");
+  if (pct >= 84) {
+    badge.textContent = "NEAR CEILING";
+    badge.className = "bb-zone-badge crit";
+  } else if (pct >= 63) {
+    badge.textContent = "HIGH LOAD";
+    badge.className = "bb-zone-badge high";
+  } else {
+    badge.textContent = "OPTIMAL";
+    badge.className = "bb-zone-badge";
+  }
+
+  const bar = document.getElementById("dsp-led-bar");
+  bar.setAttribute("aria-valuenow", String(pct));
+  const lit = Math.round((pct / 100) * DSP_SEG_COUNT);
+  for (let i = 0; i < bar.children.length; i++) {
+    const seg = bar.children[i];
+    if (i < lit) {
+      seg.className = i >= 20 ? "bb-led-seg on-red" : i >= 15 ? "bb-led-seg on-amber" : "bb-led-seg on-green";
+    } else {
+      seg.className = "bb-led-seg";
+    }
+  }
+}
+
+function updateOffloadUI(offload) {
+  if (!offload) return;
+  const pct = Math.max(0, Math.min(100, Number(offload.offload_pct || 0)));
+  const pill = document.getElementById("offload-pct-pill");
+  if (pill) {
+    pill.textContent = offload.sw_active_modules === 0 && pct === 100
+      ? "100% HARDWARE"
+      : `${pct}% OFFLOADED`;
+    pill.classList.toggle("mixed", offload.sw_active_modules > 0);
+  }
+  const fill = document.getElementById("offload-hw-fill");
+  if (fill) fill.style.width = `${pct}%`;
+
+  const ha = document.getElementById("offload-host-audio");
+  if (ha) ha.textContent = `${Number(offload.host_audio_cpu_pct || 0).toFixed(1)}%`;
+  const sc = document.getElementById("offload-sys-cpu");
+  if (sc) sc.textContent = `${Number(offload.system_cpu_pct || 0).toFixed(1)}%`;
+  const sv = document.getElementById("offload-saved");
+  if (sv) sv.textContent = `~${Number(offload.est_core_saved_pct || 0).toFixed(1)}% core`;
 }
 
 function updateStreamUI(stream) {
@@ -65,13 +397,294 @@ function updateStreamUI(stream) {
   document.getElementById("pill-rate").textContent = `${khz} kHz · ${pb.bits}b`;
 }
 
-function updateTelemetryPill(chip) {
-  if (!chip) return;
-  document.getElementById("pill-chip").textContent = `BP1048B2 · v${chip.sdk_version}`;
-  document.getElementById("pill-cpu").textContent = `${chip.dsp_cpu_used_pct}%`;
+/* ==================== SVG ROTARY KNOB COMPONENT ==================== */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function polarToCartesian(cx, cy, r, deg) {
+  const rad = ((deg - 90) * Math.PI) / 180.0;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
 }
 
-/* ==================== PARAMETRIC EQ RESPONSE CURVE ==================== */
+function describeArc(cx, cy, r, startDeg, endDeg) {
+  const start = polarToCartesian(cx, cy, r, endDeg);
+  const end = polarToCartesian(cx, cy, r, startDeg);
+  const largeArc = endDeg - startDeg <= 180 ? "0" : "1";
+  return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArc} 0 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+}
+
+function updateKnobFocusUI() {
+  const btn = document.getElementById("btn-hover-knob-toggle");
+  if (btn) {
+    btn.textContent = state.hoverKnobEnabled ? "Hover Knob: ON" : "Hover Knob: OFF";
+    btn.setAttribute("aria-pressed", String(state.hoverKnobEnabled));
+    btn.classList.toggle("is-muted", !state.hoverKnobEnabled);
+  }
+  const pill = document.getElementById("knob-focus-pill");
+  const txt = document.getElementById("knob-focus-text");
+  const unpin = document.getElementById("btn-unpin-knob");
+  const active = state.pinnedMetric || state.focusedMetric;
+  if (!pill || !txt || !unpin) return;
+  pill.classList.toggle("active", Boolean(state.hoverKnobEnabled && active));
+  pill.classList.toggle("pinned", Boolean(state.pinnedMetric));
+  unpin.style.display = state.pinnedMetric ? "inline-block" : "none";
+  if (!state.hoverKnobEnabled || !active) {
+    txt.textContent = "KNOB → System Vol";
+  } else {
+    const valStr = typeof active.value === "number" ? ` ${Number(active.value).toFixed(active.step < 1 ? 1 : 0)}${active.unit || ""}` : "";
+    const pinPrefix = state.pinnedMetric ? "📌 " : "";
+    txt.textContent = `${pinPrefix}KNOB → ${active.label}${valStr}`;
+  }
+}
+
+function sendKnobFocusTarget(target) {
+  apiPost("/api/knob-focus", { target: target || null }).catch(() => {});
+}
+
+function clearFocusClasses() {
+  document.querySelectorAll(".knob-focused, .knob-pinned").forEach((el) => {
+    el.classList.remove("knob-focused", "knob-pinned");
+  });
+}
+
+function setPinnedMetric(meta, el) {
+  clearFocusClasses();
+  state.pinnedMetric = meta ? { ...meta } : null;
+  if (state.pinnedMetric && el) el.classList.add("knob-pinned");
+  if (state.hoverKnobEnabled) {
+    sendKnobFocusTarget(state.pinnedMetric || state.focusedMetric);
+  }
+  updateKnobFocusUI();
+  if (state.pinnedMetric) showToast(`Pinned physical knob → ${state.pinnedMetric.label} (Esc to unpin)`);
+  else showToast("Unpinned physical knob");
+}
+
+function bindHoverFocus(el, focusMeta, setValueFn) {
+  if (!el || !focusMeta || !focusMeta.key) return;
+  liveControlRegistry.set(focusMeta.key, { el, meta: focusMeta, setValue: setValueFn });
+
+  el.addEventListener("pointerenter", () => {
+    clearTimeout(focusLeaveTimer);
+    state.hoveredMeta = focusMeta;
+    if (!state.hoverKnobEnabled || state.pinnedMetric) return;
+    clearFocusClasses();
+    el.classList.add("knob-focused");
+    state.focusedMetric = { ...focusMeta };
+    sendKnobFocusTarget(state.focusedMetric);
+    updateKnobFocusUI();
+  });
+
+  el.addEventListener("pointerleave", () => {
+    if (state.hoveredMeta && state.hoveredMeta.key === focusMeta.key) {
+      state.hoveredMeta = null;
+    }
+    if (state.pinnedMetric) return;
+    el.classList.remove("knob-focused");
+    clearTimeout(focusLeaveTimer);
+    focusLeaveTimer = setTimeout(() => {
+      if (state.pinnedMetric) return;
+      if (state.focusedMetric && state.focusedMetric.key === focusMeta.key) {
+        state.focusedMetric = null;
+        sendKnobFocusTarget(null);
+        updateKnobFocusUI();
+      }
+    }, 180);
+  });
+
+  el.addEventListener("auxclick", (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    if (state.pinnedMetric && state.pinnedMetric.key === focusMeta.key) {
+      setPinnedMetric(null, el);
+    } else {
+      setPinnedMetric(focusMeta, el);
+    }
+  });
+}
+
+function handleKnobUpdate(upd) {
+  if (!upd || !upd.key) return;
+  if (upd.chip) updateDspUtilizationMeter(upd.chip);
+  if (upd.offload) updateOffloadUI(upd.offload);
+  const entry = liveControlRegistry.get(upd.key);
+  if (entry) {
+    entry.meta.value = upd.value;
+    if (typeof entry.setValue === "function") entry.setValue(upd.value);
+  }
+  if (state.focusedMetric && state.focusedMetric.key === upd.key) {
+    state.focusedMetric.value = upd.value;
+  }
+  if (state.pinnedMetric && state.pinnedMetric.key === upd.key) {
+    state.pinnedMetric.value = upd.value;
+  }
+  updateKnobFocusUI();
+}
+
+function createKnob({ label, value, min, max, step = 1, unit = "", scale = 1, defaultValue = value, tipTitle = label, tip = "", focusMeta = null, onChange }) {
+  const wrap = document.createElement("div");
+  wrap.className = "bb-knob";
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "slider");
+  wrap.setAttribute("aria-label", label);
+  wrap.setAttribute("aria-valuemin", String(min));
+  wrap.setAttribute("aria-valuemax", String(max));
+  wrap.dataset.tipTitle = tipTitle;
+  wrap.dataset.tip = tip || `${label} (${min} to ${max}${unit ? " " + unit : ""}). Drag vertically (Shift for fine), scroll wheel, or double-click to reset.`;
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 60 60");
+
+  const track = document.createElementNS(SVG_NS, "path");
+  track.setAttribute("d", describeArc(30, 30, 22, -135, 135));
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "var(--bb-border-subtle)");
+  track.setAttribute("stroke-width", "4");
+  track.setAttribute("stroke-linecap", "round");
+
+  const activeArc = document.createElementNS(SVG_NS, "path");
+  activeArc.setAttribute("fill", "none");
+  activeArc.setAttribute("stroke", "var(--bb-border-interactive)");
+  activeArc.setAttribute("stroke-width", "4");
+  activeArc.setAttribute("stroke-linecap", "round");
+
+  const body = document.createElementNS(SVG_NS, "circle");
+  body.setAttribute("cx", "30");
+  body.setAttribute("cy", "30");
+  body.setAttribute("r", "15");
+  body.setAttribute("fill", "var(--bb-bg)");
+  body.setAttribute("stroke", "var(--bb-border-strong)");
+  body.setAttribute("stroke-width", "1.2");
+
+  const pointer = document.createElementNS(SVG_NS, "line");
+  pointer.setAttribute("x1", "30");
+  pointer.setAttribute("y1", "30");
+  pointer.setAttribute("stroke", "var(--bb-text-primary)");
+  pointer.setAttribute("stroke-width", "2.2");
+  pointer.setAttribute("stroke-linecap", "round");
+
+  svg.append(track, activeArc, body, pointer);
+
+  const lbl = document.createElement("div");
+  lbl.className = "bb-knob-lbl";
+  lbl.textContent = label;
+
+  const valEl = document.createElement("div");
+  valEl.className = "bb-knob-val";
+
+  wrap.append(svg, valEl, lbl);
+
+  let current = Number(value);
+
+  const paint = () => {
+    const clamped = Math.max(min, Math.min(max, current));
+    current = clamped;
+    const norm = max === min ? 0 : (clamped - min) / (max - min);
+    const angle = -135 + norm * 270;
+    if (angle <= -134.5) {
+      activeArc.setAttribute("d", "");
+    } else {
+      activeArc.setAttribute("d", describeArc(30, 30, 22, -135, angle));
+    }
+    const pEnd = polarToCartesian(30, 30, 12.5, angle);
+    pointer.setAttribute("x2", pEnd.x.toFixed(2));
+    pointer.setAttribute("y2", pEnd.y.toFixed(2));
+    valEl.textContent = formatKnobValue(clamped, unit, scale);
+    wrap.setAttribute("aria-valuenow", String(clamped));
+  };
+
+  const emit = () => {
+    const rounded = Math.round(current / step) * step;
+    current = Math.max(min, Math.min(max, Number(rounded.toFixed(2))));
+    paint();
+    if (onChange) onChange(current);
+  };
+
+  // Vertical pointer drag
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    wrap.setPointerCapture(e.pointerId);
+    wrap.classList.add("dragging");
+    const startY = e.clientY;
+    const startVal = current;
+    const range = max - min;
+
+    const onMove = (me) => {
+      const sensitivity = me.shiftKey ? 480 : 140;
+      const dy = startY - me.clientY;
+      current = Math.max(min, Math.min(max, startVal + (dy / sensitivity) * range));
+      paint();
+      if (onChange) {
+        const rounded = Number((Math.round(current / step) * step).toFixed(2));
+        onChange(rounded);
+      }
+    };
+    const onUp = () => {
+      wrap.classList.remove("dragging");
+      wrap.removeEventListener("pointermove", onMove);
+      wrap.removeEventListener("pointerup", onUp);
+      wrap.removeEventListener("pointercancel", onUp);
+    };
+    wrap.addEventListener("pointermove", onMove);
+    wrap.addEventListener("pointerup", onUp);
+    wrap.addEventListener("pointercancel", onUp);
+  });
+
+  // Mouse wheel fine adjust
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const mult = e.shiftKey ? 1 : Math.max(1, Math.round((max - min) / (step * 40)));
+    current += dir * step * mult;
+    emit();
+  }, { passive: false });
+
+  // Double-click reset
+  wrap.addEventListener("dblclick", () => {
+    current = defaultValue;
+    emit();
+  });
+
+  // Keyboard arrows
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowRight") {
+      e.preventDefault();
+      current += step * (e.shiftKey ? 1 : 5);
+      emit();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      current -= step * (e.shiftKey ? 1 : 5);
+      emit();
+    }
+  });
+
+  const setValueExternal = (val) => {
+    current = Number(val);
+    paint();
+    if (focusMeta) focusMeta.value = current;
+  };
+  wrap._setValue = setValueExternal;
+
+  if (focusMeta) {
+    focusMeta.value = Number(value);
+    bindHoverFocus(wrap, focusMeta, setValueExternal);
+  }
+
+  paint();
+  return wrap;
+}
+
+function sendHwParamDebounced(cmd, paramIndex, value) {
+  const key = `${cmd}_${paramIndex}`;
+  clearTimeout(paramTimers[key]);
+  paramTimers[key] = setTimeout(async () => {
+    const res = await apiPost("/api/hw-dsp/param", { cmd, param_index: paramIndex, value });
+    if (res.chip) updateDspUtilizationMeter(res.chip);
+    if (res.offload) updateOffloadUI(res.offload);
+  }, 45);
+}
+
+/* ==================== PARAMETRIC EQ RESPONSE CURVES ==================== */
 
 function evalEqDbAtFreq(eq, freq) {
   if (!eq || !eq.enabled) return 0;
@@ -82,22 +695,11 @@ function evalEqDbAtFreq(eq, freq) {
     const logF0 = Math.log10(Math.max(20, b.f0));
     const d = logF - logF0;
     const bw = Math.max(0.12, 0.7 / Math.max(0.3, b.q || 0.7));
-    if (b.type === 0) {
-      // PEQ bell approximation
-      total += b.gain_db * Math.exp(-(d * d) / (2 * bw * bw));
-    } else if (b.type === 1) {
-      // LowShelf
-      total += b.gain_db / (1 + Math.exp((d / 0.22) * 2.5));
-    } else if (b.type === 2) {
-      // HighShelf
-      total += b.gain_db / (1 + Math.exp((-d / 0.22) * 2.5));
-    } else if (b.type === 4) {
-      // HighPass
-      if (freq < b.f0) total -= Math.min(18, 12 * Math.log2(b.f0 / freq));
-    } else if (b.type === 3) {
-      // LowPass
-      if (freq > b.f0) total -= Math.min(18, 12 * Math.log2(freq / b.f0));
-    }
+    if (b.type === 0) total += b.gain_db * Math.exp(-(d * d) / (2 * bw * bw));
+    else if (b.type === 1) total += b.gain_db / (1 + Math.exp((d / 0.22) * 2.5));
+    else if (b.type === 2) total += b.gain_db / (1 + Math.exp((-d / 0.22) * 2.5));
+    else if (b.type === 4 && freq < b.f0) total -= Math.min(18, 12 * Math.log2(b.f0 / freq));
+    else if (b.type === 3 && freq > b.f0) total -= Math.min(18, 12 * Math.log2(freq / b.f0));
   });
   return Math.max(-15, Math.min(15, total));
 }
@@ -111,7 +713,6 @@ function drawEqCanvas(canvasId, eq) {
   const isLight = document.documentElement.getAttribute("data-bb-theme") === "white";
 
   ctx.clearRect(0, 0, W, H);
-  // Subtle grid
   ctx.strokeStyle = isLight ? "rgba(22,22,22,0.12)" : "rgba(244,244,244,0.10)";
   ctx.lineWidth = 1;
   [-12, -6, 0, 6, 12].forEach((db) => {
@@ -121,9 +722,7 @@ function drawEqCanvas(canvasId, eq) {
     ctx.lineTo(W, y);
     ctx.stroke();
   });
-
-  // Zero line slightly stronger
-  ctx.strokeStyle = isLight ? "rgba(22,22,22,0.28)" : "rgba(244,244,244,0.25)";
+  ctx.strokeStyle = isLight ? "rgba(22,22,22,0.28)" : "rgba(244,244,244,0.24)";
   ctx.beginPath();
   ctx.moveTo(0, H / 2);
   ctx.lineTo(W, H / 2);
@@ -133,13 +732,8 @@ function drawEqCanvas(canvasId, eq) {
   const N = 120;
   for (let i = 0; i <= N; i++) {
     const f = 20 * Math.pow(1000, i / N);
-    const db = evalEqDbAtFreq(eq, f);
-    const x = (i / N) * W;
-    const y = H / 2 - (db / 16) * (H / 2);
-    pts.push({ x, y });
+    pts.push({ x: (i / N) * W, y: H / 2 - (evalEqDbAtFreq(eq, f) / 16) * (H / 2) });
   }
-
-  // Crimson fill under curve
   ctx.beginPath();
   ctx.moveTo(0, H / 2);
   pts.forEach((p) => ctx.lineTo(p.x, p.y));
@@ -148,7 +742,6 @@ function drawEqCanvas(canvasId, eq) {
   ctx.fillStyle = eq && eq.enabled ? "rgba(219, 26, 28, 0.22)" : "rgba(141, 141, 141, 0.12)";
   ctx.fill();
 
-  // Curve stroke
   ctx.beginPath();
   pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.strokeStyle = eq && eq.enabled ? (isLight ? "#db1a1c" : "#ff3031") : "#8d8d8d";
@@ -164,33 +757,25 @@ function drawHardwareEqCurves() {
 
 /* ==================== HARDWARE PROFILES & AUTO-BOOT ==================== */
 
-const FRIENDLY_NAMES = {
-  "custom_expanded_studio_master.json": "Studio Master",
-  "custom_hall_reverb_vocal.json": "Hall Reverb",
-  "custom_gaming_3d_fps.json": "Gaming 3D",
-  "custom_audiophile_pure_flat.json": "Pure Flat",
-  "factory_backup.json": "Factory Stock",
-};
-
 function renderHardwareProfiles(pState) {
   if (!pState) return;
   state.profiles = pState;
   const items = pState.profiles || [];
+  const byName = Object.fromEntries(items.map((p) => [p.filename, p]));
 
-  // 1. Quick 1-row deck pills (prioritize flagship custom profiles + factory)
-  const quickBar = document.getElementById("quick-profile-pills");
-  quickBar.innerHTML = "";
-  const featuredOrder = [
+  const order = [
+    "custom_max_silicon_studio.json",
     "custom_expanded_studio_master.json",
     "custom_hall_reverb_vocal.json",
     "custom_gaming_3d_fps.json",
     "custom_audiophile_pure_flat.json",
     "factory_backup.json",
   ];
-  const byName = Object.fromEntries(items.map((p) => [p.filename, p]));
-  const quickList = featuredOrder.map((fn) => byName[fn]).filter(Boolean);
+  const quickBar = document.getElementById("quick-profile-pills");
+  quickBar.innerHTML = "";
+  const quickList = order.map((fn) => byName[fn]).filter(Boolean);
   items.forEach((p) => {
-    if (!featuredOrder.includes(p.filename) && quickList.length < 7) quickList.push(p);
+    if (!order.includes(p.filename) && quickList.length < 8) quickList.push(p);
   });
 
   quickList.forEach((p) => {
@@ -198,19 +783,15 @@ function renderHardwareProfiles(pState) {
     btn.type = "button";
     btn.className = "bb-pill-btn" + (p.is_autoboot ? " active" : "");
     const label = FRIENDLY_NAMES[p.filename] || p.name;
-    btn.innerHTML = `${p.is_autoboot ? '<span class="bb-autoboot-dot" title="Auto-Boot Profile"></span>' : ""}${label}`;
-    btn.title = p.notes || p.filename;
+    btn.innerHTML = `${p.is_autoboot ? '<span class="bb-autoboot-dot"></span>' : ""}${label}`;
+    btn.dataset.tipTitle = `${label} (${p.filename})`;
+    btn.dataset.tip = p.notes || "Click to flash this SHA-256 verified profile directly to BP1048B2 SRAM.";
     btn.addEventListener("click", () => flashProfileFile(p.filename, label));
     quickBar.appendChild(btn);
   });
 
-  // 2. Full Profile Manager Drawer list
   const list = document.getElementById("hw-profile-list");
   list.innerHTML = "";
-  if (items.length === 0) {
-    list.innerHTML = `<div class="bb-help">No saved profiles yet.</div>`;
-    return;
-  }
   items.forEach((p) => {
     const row = document.createElement("div");
     row.className = "bb-profile-row" + (p.is_autoboot ? " is-ab" : "");
@@ -233,8 +814,6 @@ function renderHardwareProfiles(pState) {
       if (res.ok && res.profiles_state) {
         renderHardwareProfiles(res.profiles_state);
         showToast(`Auto-Boot set to ${p.filename}`);
-      } else {
-        showToast(`Auto-Boot error: ${res.error}`);
       }
     });
     list.appendChild(row);
@@ -246,6 +825,7 @@ async function flashProfileFile(filename, displayLabel) {
   const res = await apiPost("/api/hw-dsp/flash", { filename });
   if (res.ok) {
     if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+    if (res.offload) updateOffloadUI(res.offload);
     if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
     showToast(`${displayLabel}: ${res.message}`);
   } else {
@@ -253,17 +833,133 @@ async function flashProfileFile(filename, displayLabel) {
   }
 }
 
-/* ==================== SIMPLIFIED HARDWARE DSP MODULES ==================== */
+/* ==================== HARDWARE ANTI-CLIP LIMITER STRIP ==================== */
 
-function buildModuleCard(mod, options = {}) {
-  const { compactParams = null } = options;
+function renderLimiterStrip() {
+  if (!state.hw || !state.hw.drcs) return;
+  const drc = state.hw.drcs.find((d) => d.cmd === state.selectedLimiterCmd) || state.hw.drcs[0];
+  if (!drc) return;
+
+  document.querySelectorAll("#limiter-target-tabs .bb-seg-btn").forEach((b) => {
+    b.classList.toggle("active", parseInt(b.dataset.drc, 16) === drc.cmd);
+  });
+
+  const tBtn = document.getElementById("btn-limiter-toggle");
+  tBtn.classList.toggle("on", Boolean(drc.enabled));
+  tBtn.setAttribute("aria-pressed", String(Boolean(drc.enabled)));
+  tBtn.textContent = drc.enabled ? "ON" : "OFF";
+
+  // Preset buttons
+  const pBar = document.getElementById("limiter-preset-bar");
+  pBar.innerHTML = "";
+  const presets = state.hw.limiter_presets || {};
+  Object.entries(presets).forEach(([name, desc]) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bb-pill-btn";
+    btn.textContent = name.replace(" (Bypass)", "").replace(" (3-Band)", "");
+    btn.dataset.tipTitle = `Limiter Preset: ${name}`;
+    btn.dataset.tip = desc;
+    btn.addEventListener("click", async () => {
+      const res = await apiPost("/api/hw-dsp/limiter-preset", { cmd: drc.cmd, name });
+      if (res.ok && res.drc) {
+        const idx = state.hw.drcs.findIndex((x) => x.cmd === drc.cmd);
+        if (idx >= 0) state.hw.drcs[idx] = res.drc;
+        if (res.chip) updateDspUtilizationMeter(res.chip);
+        if (res.offload) updateOffloadUI(res.offload);
+        renderLimiterStrip();
+        showToast(`${drc.name}: ${name}`);
+      }
+    });
+    pBar.appendChild(btn);
+  });
+
+  const byKey = Object.fromEntries((drc.params || []).map((p) => [p.key, p]));
+  const mainHost = document.getElementById("limiter-knobs-host");
+  mainHost.innerHTML = "";
+  const primaryKeys = ["thresh_full", "ratio_full", "attack_full", "release_full", "fc", "pregain_1"];
+  primaryKeys.forEach((k) => {
+    const p = byKey[k];
+    if (!p) return;
+    mainHost.appendChild(
+      createKnob({
+        label: p.label.replace("Full ", ""),
+        value: p.value,
+        min: p.min,
+        max: p.max,
+        step: p.scale > 1 ? (k === "pregain_1" ? 0.05 : 0.5) : 1,
+        unit: p.unit,
+        scale: p.scale,
+        tipTitle: `${drc.name} — ${p.label}`,
+        tip: PARAM_TIPS[k] || "",
+        focusMeta: {
+          key: `hw_param:${drc.cmd}:${p.index}`,
+          kind: "hw_param",
+          cmd: drc.cmd,
+          param_index: p.index,
+          label: `${drc.name.split(" ")[0]} ${p.label.replace("Full ", "")}`,
+          value: p.value,
+          min: p.min,
+          max: p.max,
+          step: p.scale > 1 ? (k === "pregain_1" ? 0.05 : 0.5) : 1,
+          unit: p.unit,
+          scale: p.scale,
+        },
+        onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
+      })
+    );
+  });
+
+  // Advanced 3-band controls
+  const advHost = document.getElementById("limiter-adv-host");
+  advHost.innerHTML = "";
+  const advKeys = [
+    "mode", "thresh_low", "ratio_low", "attack_low", "release_low",
+    "thresh_high", "ratio_high", "attack_high", "release_high", "pregain_2",
+  ];
+  advKeys.forEach((k) => {
+    const p = byKey[k];
+    if (!p) return;
+    advHost.appendChild(
+      createKnob({
+        label: p.label,
+        value: p.value,
+        min: p.min,
+        max: p.max,
+        step: p.scale > 1 ? (k === "pregain_2" ? 0.05 : 0.5) : 1,
+        unit: p.unit,
+        scale: p.scale,
+        tipTitle: `${drc.name} — ${p.label}`,
+        tip: PARAM_TIPS[k] || "",
+        focusMeta: {
+          key: `hw_param:${drc.cmd}:${p.index}`,
+          kind: "hw_param",
+          cmd: drc.cmd,
+          param_index: p.index,
+          label: `${drc.name.split(" ")[0]} ${p.label}`,
+          value: p.value,
+          min: p.min,
+          max: p.max,
+          step: p.scale > 1 ? (k === "pregain_2" ? 0.05 : 0.5) : 1,
+          unit: p.unit,
+          scale: p.scale,
+        },
+        onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
+      })
+    );
+  });
+}
+
+/* ==================== HARDWARE DSP ROTARY KNOB MODULES ==================== */
+
+function buildKnobModule(mod) {
   const card = document.createElement("div");
   card.className = "bb-module" + (mod.enabled ? " on" : "");
 
   const top = document.createElement("div");
   top.className = "bb-module-top";
   top.innerHTML = `
-    <div class="bb-module-title">
+    <div class="bb-module-title" data-tip-title="${mod.name} (${mod.cmd_hex})" data-tip="${MODULE_TIPS[mod.cmd] || 'On-chip BP1048B2 hardware audio processor.'}">
       <span>${mod.name}</span>
       <span class="bb-mono bb-muted">${mod.cmd_hex}</span>
     </div>
@@ -275,88 +971,81 @@ function buildModuleCard(mod, options = {}) {
   const nonEnable = (mod.params || []).slice(1);
   const body = document.createElement("div");
   body.className = "bb-module-body";
-  body.style.display = mod.enabled && nonEnable.length > 0 ? "grid" : "none";
+  body.style.display = mod.enabled && nonEnable.length > 0 ? "block" : "none";
 
-  let showAll = !compactParams;
-  const renderParams = () => {
-    body.innerHTML = "";
-    const visible = showAll
-      ? nonEnable
-      : nonEnable.filter((p) => compactParams.includes(p.key));
-    visible.forEach((p) => {
-      body.appendChild(buildParamControl(mod.cmd, p));
-    });
-    if (compactParams && nonEnable.length > compactParams.length) {
-      const moreWrap = document.createElement("div");
-      moreWrap.style.gridColumn = "1 / -1";
-      const moreBtn = document.createElement("button");
-      moreBtn.type = "button";
-      moreBtn.className = "bb-btn bb-btn-ghost bb-btn-xs";
-      moreBtn.textContent = showAll ? "Fewer Parameters ▴" : `All ${nonEnable.length} Parameters ▾`;
-      moreBtn.addEventListener("click", () => {
-        showAll = !showAll;
-        renderParams();
+  const bools = nonEnable.filter((p) => p.unit === "bool");
+  const nums = nonEnable.filter((p) => p.unit !== "bool");
+
+  if (bools.length > 0) {
+    const bRow = document.createElement("div");
+    bRow.className = "bb-bool-row";
+    bools.forEach((p) => {
+      const lbl = document.createElement("label");
+      lbl.className = "bb-check";
+      lbl.dataset.tipTitle = `${mod.name} — ${p.label}`;
+      lbl.dataset.tip = PARAM_TIPS[p.key] || "";
+      lbl.innerHTML = `<input type="checkbox" ${p.value ? "checked" : ""} /><span>${p.label}</span>`;
+      lbl.querySelector("input").addEventListener("change", (e) => {
+        sendHwParamDebounced(mod.cmd, p.index, e.target.checked ? 1 : 0);
       });
-      moreWrap.appendChild(moreBtn);
-      body.appendChild(moreWrap);
-    }
-  };
-  renderParams();
+      bRow.appendChild(lbl);
+    });
+    body.appendChild(bRow);
+  }
+
+  if (nums.length > 0) {
+    const kGrid = document.createElement("div");
+    kGrid.className = "bb-knob-grid";
+    nums.forEach((p) => {
+      kGrid.appendChild(
+        createKnob({
+          label: p.label,
+          value: p.value,
+          min: p.min,
+          max: p.max,
+          step: p.scale > 1 ? 0.5 : 1,
+          unit: p.unit,
+          scale: p.scale,
+          tipTitle: `${mod.name} — ${p.label}`,
+          tip: PARAM_TIPS[p.key] || "",
+          focusMeta: {
+            key: `hw_param:${mod.cmd}:${p.index}`,
+            kind: "hw_param",
+            cmd: mod.cmd,
+            param_index: p.index,
+            label: `${mod.name} ${p.label}`,
+            value: p.value,
+            min: p.min,
+            max: p.max,
+            step: p.scale > 1 ? 0.5 : 1,
+            unit: p.unit,
+            scale: p.scale,
+          },
+          onChange: (val) => sendHwParamDebounced(mod.cmd, p.index, val),
+        })
+      );
+    });
+    body.appendChild(kGrid);
+  }
+
   if (nonEnable.length > 0) card.appendChild(body);
 
   toggleBtn.addEventListener("click", async () => {
     const next = !mod.enabled;
     const res = await apiPost("/api/hw-dsp/param", { cmd: mod.cmd, param_index: 0, value: next ? 1 : 0 });
-    const updated = res.effect || res.drc;
-    if (res.ok && (updated || typeof res.enabled === "boolean")) {
-      mod.enabled = updated ? updated.enabled : Boolean(res.enabled);
+    if (res.ok && res.effect) {
+      mod.enabled = res.effect.enabled;
       card.classList.toggle("on", mod.enabled);
       toggleBtn.classList.toggle("on", mod.enabled);
       toggleBtn.setAttribute("aria-pressed", String(mod.enabled));
       toggleBtn.textContent = mod.enabled ? "ON" : "OFF";
-      body.style.display = mod.enabled && nonEnable.length > 0 ? "grid" : "none";
+      body.style.display = mod.enabled && nonEnable.length > 0 ? "block" : "none";
+      if (res.chip) updateDspUtilizationMeter(res.chip);
       showToast(`${mod.name}: ${mod.enabled ? "ON" : "OFF"}`);
     }
   });
 
   return card;
-}
-
-function buildParamControl(cmd, p) {
-  const div = document.createElement("div");
-  div.className = "bb-param";
-  const step = p.scale > 1 ? 0.1 : 1;
-  if (p.unit === "bool") {
-    div.innerHTML = `
-      <label class="bb-check">
-        <input type="checkbox" ${p.value ? "checked" : ""} />
-        <span>${p.label}</span>
-      </label>
-    `;
-    div.querySelector("input").addEventListener("change", (e) => {
-      apiPost("/api/hw-dsp/param", { cmd, param_index: p.index, value: e.target.checked ? 1 : 0 });
-    });
-  } else {
-    div.innerHTML = `
-      <div class="bb-param-top">
-        <span>${p.label}</span>
-        <span class="bb-mono">${p.value}${p.unit ? " " + p.unit : ""}</span>
-      </div>
-      <input type="range" class="bb-slider" min="${p.min}" max="${p.max}" step="${step}" value="${p.value}" />
-    `;
-    const sl = div.querySelector("input");
-    const valEl = div.querySelector(".bb-mono");
-    sl.addEventListener("input", () => {
-      const v = parseFloat(sl.value);
-      valEl.textContent = `${v}${p.unit ? " " + p.unit : ""}`;
-      const key = `${cmd}_${p.index}`;
-      clearTimeout(paramTimers[key]);
-      paramTimers[key] = setTimeout(() => {
-        apiPost("/api/hw-dsp/param", { cmd, param_index: p.index, value: v });
-      }, 45);
-    });
-  }
-  return div;
 }
 
 function renderReverbDeck(fxByCmd) {
@@ -376,44 +1065,119 @@ function renderReverbDeck(fxByCmd) {
 
   const body = document.getElementById("active-reverb-controls");
   body.innerHTML = "";
+  const isAdv = document.documentElement.getAttribute("data-ui-mode") === "advanced";
+
   if (active === "off") {
-    body.innerHTML = `<div class="bb-help">Select Room, Plate, or Pro Hall to activate on-chip hardware reverb on the Mic bus.</div>`;
+    body.innerHTML = `<div class="bb-help">Select Room, Plate, or Pro Hall to engage 100% hardware reverb on the microphone path.</div>`;
   } else {
     const cmd = parseInt(active, 16);
     const mod = fxByCmd[cmd];
     if (mod) {
-      const grid = document.createElement("div");
-      grid.className = "bb-module-body";
-      grid.style.marginTop = "4px";
-      grid.style.borderTop = "none";
-      grid.style.paddingTop = "4px";
-      (mod.params || []).slice(1).forEach((p) => grid.appendChild(buildParamControl(cmd, p)));
-      body.appendChild(grid);
+      const nonEnable = (mod.params || []).slice(1);
+      const bools = nonEnable.filter((p) => p.unit === "bool");
+      let nums = nonEnable.filter((p) => p.unit !== "bool");
+      // In Simple mode, show the 6 most musical knobs for Pro Hall
+      if (!isAdv && cmd === 0x8C) {
+        const keep = ["dry", "wet", "rt60", "delay", "width", "damplpf"];
+        nums = nums.filter((p) => keep.includes(p.key));
+      }
+      if (bools.length > 0 && isAdv) {
+        const bRow = document.createElement("div");
+        bRow.className = "bb-bool-row";
+        bools.forEach((p) => {
+          const lbl = document.createElement("label");
+          lbl.className = "bb-check";
+          lbl.innerHTML = `<input type="checkbox" ${p.value ? "checked" : ""} /><span>${p.label}</span>`;
+          lbl.querySelector("input").addEventListener("change", (e) => {
+            sendHwParamDebounced(cmd, p.index, e.target.checked ? 1 : 0);
+          });
+          bRow.appendChild(lbl);
+        });
+        body.appendChild(bRow);
+      }
+      const kGrid = document.createElement("div");
+      kGrid.className = "bb-knob-grid";
+      nums.forEach((p) => {
+        kGrid.appendChild(
+          createKnob({
+            label: p.label,
+            value: p.value,
+            min: p.min,
+            max: p.max,
+            step: p.scale > 1 ? 0.5 : 1,
+            unit: p.unit,
+            scale: p.scale,
+            tipTitle: `${mod.name} — ${p.label}`,
+            tip: PARAM_TIPS[p.key] || "",
+            focusMeta: {
+              key: `hw_param:${cmd}:${p.index}`,
+              kind: "hw_param",
+              cmd,
+              param_index: p.index,
+              label: `${mod.name} ${p.label}`,
+              value: p.value,
+              min: p.min,
+              max: p.max,
+              step: p.scale > 1 ? 0.5 : 1,
+              unit: p.unit,
+              scale: p.scale,
+            },
+            onChange: (val) => sendHwParamDebounced(cmd, p.index, val),
+          })
+        );
+      });
+      body.appendChild(kGrid);
     }
   }
 
-  // Mic Echo cleanly below reverb selector
   const echoHost = document.getElementById("mic-echo-host");
   echoHost.innerHTML = "";
-  if (fxByCmd[0x89]) {
-    echoHost.appendChild(buildModuleCard(fxByCmd[0x89]));
-  }
+  if (fxByCmd[0x89]) echoHost.appendChild(buildKnobModule(fxByCmd[0x89]));
 }
 
 async function selectReverbMode(mode) {
   const revIds = [0x8A, 0x8B, 0x8C];
   const targetCmd = mode === "off" ? null : parseInt(mode, 16);
+  let lastChip = null;
   for (const id of revIds) {
-    const val = id === targetCmd ? 1 : 0;
-    const res = await apiPost("/api/hw-dsp/param", { cmd: id, param_index: 0, value: val });
+    const res = await apiPost("/api/hw-dsp/param", { cmd: id, param_index: 0, value: id === targetCmd ? 1 : 0 });
     if (res.ok && res.effect && state.hw) {
       const idx = state.hw.effects.findIndex((e) => e.cmd === id);
       if (idx >= 0) state.hw.effects[idx] = res.effect;
     }
+    if (res.chip) lastChip = res.chip;
   }
+  if (lastChip) updateDspUtilizationMeter(lastChip);
   const fxByCmd = Object.fromEntries((state.hw.effects || []).map((e) => [e.cmd, e]));
   renderReverbDeck(fxByCmd);
   showToast(mode === "off" ? "Hardware Reverb: OFF" : `Hardware Reverb: ${fxByCmd[targetCmd]?.name}`);
+}
+
+function renderMicNoisePresets() {
+  const bar = document.getElementById("mic-noise-presets");
+  if (!bar || !state.hw) return;
+  bar.innerHTML = "";
+  const presets = state.hw.noise_presets || {};
+  Object.entries(presets).forEach(([name, desc]) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bb-btn bb-btn-ghost bb-btn-xs";
+    btn.textContent = name.split(" (")[0];
+    btn.dataset.tipTitle = `Mic Noise Gate: ${name}`;
+    btn.dataset.tip = desc;
+    btn.addEventListener("click", async () => {
+      const res = await apiPost("/api/hw-dsp/noise-preset", { cmd: 0x82, name });
+      if (res.ok && res.effect) {
+        const idx = state.hw.effects.findIndex((e) => e.cmd === 0x82);
+        if (idx >= 0) state.hw.effects[idx] = res.effect;
+        if (res.chip) updateDspUtilizationMeter(res.chip);
+        if (res.offload) updateOffloadUI(res.offload);
+        renderHardwareDSP(state.hw);
+        showToast(`Mic Noise Gate: ${name}`);
+      }
+    });
+    bar.appendChild(btn);
+  });
 }
 
 function renderHardwareDSP(hw) {
@@ -424,10 +1188,12 @@ function renderHardwareDSP(hw) {
     return;
   }
   banner.style.display = "none";
-  updateTelemetryPill(hw.chip);
+  updateDspUtilizationMeter(hw.chip);
 
   const fxByCmd = Object.fromEntries((hw.effects || []).map((e) => [e.cmd, e]));
-  const drcByCmd = Object.fromEntries((hw.drcs || []).map((d) => [d.cmd, d]));
+
+  // Limiter Strip
+  renderLimiterStrip();
 
   // Music EQ Summary Card
   const musicEq = hw.eqs?.["0x9B"];
@@ -441,69 +1207,45 @@ function renderHardwareDSP(hw) {
     document.getElementById("music-eq-meta").textContent = `0x9B · ${activeBands}/10 bands`;
   }
 
-  // Left Column: Primary Music FX
+  // Left: Primary Music FX
   const musicPrimary = document.getElementById("music-primary-fx");
   musicPrimary.innerHTML = "";
   [0x92, 0x93, 0x96, 0x81].forEach((cmd) => {
-    if (fxByCmd[cmd]) musicPrimary.appendChild(buildModuleCard(fxByCmd[cmd]));
+    if (fxByCmd[cmd]) musicPrimary.appendChild(buildKnobModule(fxByCmd[cmd]));
   });
 
-  // Left Column: Music 3-Band DRC (compact key params + expandable all 17!)
-  const musicDrcHost = document.getElementById("music-drc-host");
-  musicDrcHost.innerHTML = "";
-  if (drcByCmd[0x98]) {
-    musicDrcHost.appendChild(
-      buildModuleCard(drcByCmd[0x98], { compactParams: ["thresh_full", "ratio_full", "attack_full", "release_full"] })
-    );
-  }
-
-  // Left Column: Extra Music FX Accordion
+  // Left: Extra Music FX (Advanced)
   const musicExtra = document.getElementById("music-extra-fx");
   musicExtra.innerHTML = "";
-  [0x94, 0x8F, 0x91, 0x95, 0x97, 0x8E].forEach((cmd) => {
-    if (fxByCmd[cmd]) musicExtra.appendChild(buildModuleCard(fxByCmd[cmd]));
+  [0x94, 0x91, 0x8F, 0x95, 0x97, 0x8E].forEach((cmd) => {
+    if (fxByCmd[cmd]) musicExtra.appendChild(buildKnobModule(fxByCmd[cmd]));
   });
 
-  // Right Column: Noise Cancellation & Anti-Feedback
+  // Right: Noise Cancellation & Feedback
+  renderMicNoisePresets();
   const micNoise = document.getElementById("mic-noise-fx");
   micNoise.innerHTML = "";
   [0x82, 0x84, 0x83, 0x8D].forEach((cmd) => {
-    if (fxByCmd[cmd]) micNoise.appendChild(buildModuleCard(fxByCmd[cmd]));
+    if (fxByCmd[cmd]) micNoise.appendChild(buildKnobModule(fxByCmd[cmd]));
   });
 
-  // Right Column: Unified Reverb & Echo Deck
+  // Right: Unified Reverb Deck
   renderReverbDeck(fxByCmd);
 
-  // Right Column: Mic 3-Band DRC
-  const micDrcHost = document.getElementById("mic-drc-host");
-  micDrcHost.innerHTML = "";
-  if (drcByCmd[0x99]) {
-    micDrcHost.appendChild(
-      buildModuleCard(drcByCmd[0x99], { compactParams: ["thresh_full", "ratio_full", "attack_full", "release_full"] })
-    );
-  }
-
-  // Right Column: Voice & Pitch FX Accordion
+  // Right: Voice FX (Advanced)
   const micVoice = document.getElementById("mic-voice-fx");
   micVoice.innerHTML = "";
   [0x86, 0x87, 0x88, 0x85].forEach((cmd) => {
-    if (fxByCmd[cmd]) micVoice.appendChild(buildModuleCard(fxByCmd[cmd]));
+    if (fxByCmd[cmd]) micVoice.appendChild(buildKnobModule(fxByCmd[cmd]));
   });
 
-  // Dock 1: Parametric EQ Studio
+  // Dock 1: EQ Studio (10 Vertical Faders + Table)
   renderHardwareEqSelector(hw.eqs || {});
-  renderHardwareEqTable();
+  renderHardwareEqControls();
   drawHardwareEqCurves();
 
-  // Dock 2: 16-Ch Internal Hardware Mixer + Rec DRC
+  // Dock 2: 16-Channel Vertical Hardware Mixer
   renderHardwareGains(hw.gains || []);
-  const recDrcHost = document.getElementById("rec-drc-host");
-  recDrcHost.innerHTML = "";
-  if (drcByCmd[0x9A]) {
-    recDrcHost.appendChild(
-      buildModuleCard(drcByCmd[0x9A], { compactParams: ["thresh_full", "ratio_full", "attack_full", "release_full"] })
-    );
-  }
 
   // Dock 3: Silicon Codecs
   const codecBox = document.getElementById("hw-codec-telemetry");
@@ -517,7 +1259,7 @@ function renderHardwareDSP(hw) {
   }
 }
 
-/* ==================== PARAMETRIC EQ STUDIO (6 ENGINES) ==================== */
+/* ==================== 6-ENGINE EQ STUDIO (10 VERTICAL FADERS) ==================== */
 
 function renderHardwareEqSelector(eqs) {
   const bar = document.getElementById("hw-eq-selector");
@@ -530,14 +1272,14 @@ function renderHardwareEqSelector(eqs) {
     btn.addEventListener("click", () => {
       state.selectedEqHex = hex;
       renderHardwareEqSelector(eqs);
-      renderHardwareEqTable();
+      renderHardwareEqControls();
       drawHardwareEqCurves();
     });
     bar.appendChild(btn);
   });
 }
 
-function renderHardwareEqTable() {
+function renderHardwareEqControls() {
   if (!state.hw || !state.hw.eqs) return;
   const eq = state.hw.eqs[state.selectedEqHex];
   if (!eq) return;
@@ -546,18 +1288,70 @@ function renderHardwareEqTable() {
   document.getElementById("hw-eq-pregain").value = eq.pregain_db;
   document.getElementById("val-hw-eq-pregain").textContent = `${eq.pregain_db.toFixed(2)} dB`;
 
+  // 10 Vertical Faders
+  const vfHost = document.getElementById("hw-eq-vfaders");
+  vfHost.innerHTML = "";
+  eq.bands.forEach((b, idx) => {
+    const col = document.createElement("div");
+    col.className = "bb-eq-vfader-col";
+    col.dataset.tipTitle = `Band #${idx + 1} (${b.f0} Hz · ${b.type_name})`;
+    col.dataset.tip = "Drag vertically to boost or cut this hardware EQ band (±15 dB). Click Apply to Silicon to flash to BP1048B2.";
+    const fLabel = b.f0 >= 1000 ? `${(b.f0 / 1000).toFixed(b.f0 % 1000 === 0 ? 0 : 1)}k` : `${b.f0}`;
+    col.innerHTML = `
+      <span class="bb-mono" id="vf-g-${idx}">${b.gain_db > 0 ? "+" : ""}${b.gain_db.toFixed(1)}</span>
+      <input type="range" id="vf-sl-${idx}" min="-15" max="15" step="0.5" value="${b.gain_db}" />
+      <span class="bb-mono bb-muted">${fLabel}</span>
+    `;
+    const sl = col.querySelector("input");
+    const lblEl = col.querySelector(`#vf-g-${idx}`);
+    sl.addEventListener("input", (e) => {
+      const g = parseFloat(e.target.value);
+      b.gain_db = g;
+      b.enabled = true;
+      lblEl.textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)}`;
+      const tableRow = document.querySelectorAll("#hw-eq-tbody tr")[idx];
+      if (tableRow) {
+        tableRow.querySelector(".eq-en").checked = true;
+        tableRow.querySelector(".eq-g").value = g;
+      }
+      drawHardwareEqCurves();
+    });
+    bindHoverFocus(
+      col,
+      {
+        key: `hw_eq_band:${eq.cmd}:${idx}`,
+        kind: "hw_eq_band",
+        cmd: eq.cmd,
+        band_index: idx,
+        label: `${eq.name} ${fLabel}Hz`,
+        value: b.gain_db,
+        min: -15,
+        max: 15,
+        step: 0.5,
+        unit: "dB",
+      },
+      (val) => {
+        const g = Number(val);
+        b.gain_db = g;
+        b.enabled = true;
+        sl.value = g;
+        lblEl.textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)}`;
+        const tableRow = document.querySelectorAll("#hw-eq-tbody tr")[idx];
+        if (tableRow) {
+          tableRow.querySelector(".eq-en").checked = true;
+          tableRow.querySelector(".eq-g").value = g;
+        }
+        drawHardwareEqCurves();
+      }
+    );
+    vfHost.appendChild(col);
+  });
+
+  // Parametric Table (Advanced mode)
   const tbody = document.getElementById("hw-eq-tbody");
   tbody.innerHTML = "";
-  const typeOpts = [
-    [0, "PEQ"],
-    [1, "LowShelf"],
-    [2, "HighShelf"],
-    [3, "LowPass"],
-    [4, "HighPass"],
-    [5, "BandPass"],
-  ];
-
-  eq.bands.forEach((b) => {
+  const typeOpts = [[0, "PEQ"], [1, "LowShelf"], [2, "HighShelf"], [3, "LowPass"], [4, "HighPass"], [5, "BandPass"]];
+  eq.bands.forEach((b, idx) => {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="bb-mono">#${b.index + 1}</td>
@@ -567,6 +1361,15 @@ function renderHardwareEqTable() {
       <td><input type="number" class="eq-q" min="0.3" max="16" step="0.1" value="${b.q}" /></td>
       <td><input type="number" class="eq-g" min="-15" max="15" step="0.5" value="${b.gain_db}" /></td>
     `;
+    tr.querySelector(".eq-g").addEventListener("input", (e) => {
+      const g = parseFloat(e.target.value) || 0;
+      b.gain_db = g;
+      const sl = document.getElementById(`vf-sl-${idx}`);
+      const lbl = document.getElementById(`vf-g-${idx}`);
+      if (sl) sl.value = g;
+      if (lbl) lbl.textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)}`;
+      drawHardwareEqCurves();
+    });
     tbody.appendChild(tr);
   });
 }
@@ -591,6 +1394,7 @@ async function applyCurrentHardwareEq() {
   const res = await apiPost("/api/hw-dsp/eq", { cmd: eq.cmd, enabled, pregain_db, bands });
   if (res.ok && res.eq) {
     state.hw.eqs[state.selectedEqHex] = res.eq;
+    if (res.chip) updateDspUtilizationMeter(res.chip);
     renderHardwareDSP(state.hw);
     showToast(`Applied ${eq.name} to BP1048B2 silicon`);
   } else {
@@ -598,47 +1402,172 @@ async function applyCurrentHardwareEq() {
   }
 }
 
-/* ==================== 16-CH MIXER, ALSA, HID & HOST DSP ==================== */
+/* ==================== 16-CHANNEL VERTICAL HARDWARE MIXER ==================== */
 
 function renderHardwareGains(gains) {
   const grid = document.getElementById("hw-gain-grid");
   grid.innerHTML = "";
   gains.forEach((g) => {
-    const tile = document.createElement("div");
-    tile.className = "bb-gain-tile";
-    tile.innerHTML = `
-      <div class="bb-field-head" style="margin-bottom:6px;">
-        <span style="font-size:12px; font-weight:500;">${g.name}</span>
-        <div class="bb-inline">
-          <span class="bb-mono">${g.gain_db >= 0 ? "+" : ""}${g.gain_db.toFixed(1)} dB</span>
-          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs ${g.muted ? "is-muted" : ""}">${g.muted ? "Muted" : "Mute"}</button>
-        </div>
-      </div>
-      <input type="range" class="bb-slider" min="-40" max="12" step="0.5" value="${Math.max(-40, g.gain_db)}" />
+    const strip = document.createElement("div");
+    strip.className = "bb-vmix-strip";
+    strip.dataset.tipTitle = `${g.name} (${g.cmd_hex})`;
+    strip.dataset.tip = GAIN_TIPS[g.name] || "Internal Q4.12 hardware bus gain control.";
+    strip.innerHTML = `
+      <span class="bb-mono" style="font-size:10.5px;">${g.gain_db >= 0 ? "+" : ""}${g.gain_db.toFixed(1)}</span>
+      <input type="range" min="-40" max="12" step="0.5" value="${Math.max(-40, g.gain_db)}" aria-label="${g.name}" />
+      <span class="bb-vmix-name">${g.name.replace(" Gain", "")}</span>
+      <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs ${g.muted ? "is-muted" : ""}">${g.muted ? "M" : "ON"}</button>
     `;
-    const sl = tile.querySelector("input");
-    const dbEl = tile.querySelector(".bb-mono");
-    const muteBtn = tile.querySelector("button");
+    const sl = strip.querySelector("input");
+    const dbEl = strip.querySelector(".bb-mono");
+    const muteBtn = strip.querySelector("button");
 
     sl.addEventListener("input", () => {
       const db = parseFloat(sl.value);
-      dbEl.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`;
+      dbEl.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
       const key = `gain_${g.cmd}`;
       clearTimeout(paramTimers[key]);
       paramTimers[key] = setTimeout(() => apiPost("/api/hw-dsp/gain", { cmd: g.cmd, gain_db: db }), 45);
     });
-
     muteBtn.addEventListener("click", async () => {
       const res = await apiPost("/api/hw-dsp/gain", { cmd: g.cmd, muted: !g.muted });
       if (res.ok && res.gain) {
         g.muted = res.gain.muted;
         muteBtn.classList.toggle("is-muted", g.muted);
-        muteBtn.textContent = g.muted ? "Muted" : "Mute";
+        muteBtn.textContent = g.muted ? "M" : "ON";
       }
     });
-    grid.appendChild(tile);
+    bindHoverFocus(
+      strip,
+      {
+        key: `hw_gain:${g.cmd}`,
+        kind: "hw_gain",
+        cmd: g.cmd,
+        label: g.name,
+        value: g.gain_db,
+        min: -40,
+        max: 12,
+        step: 0.5,
+        unit: "dB",
+      },
+      (val) => {
+        const db = Number(val);
+        g.gain_db = db;
+        sl.value = Math.max(-40, db);
+        dbEl.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
+      }
+    );
+    grid.appendChild(strip);
   });
 }
+
+/* ==================== HARDWARE KEY REMAPPER ==================== */
+
+function renderKeymap(km) {
+  if (!km) return;
+  state.keymap = km;
+  if (typeof km.hover_knob_enabled === "boolean") state.hoverKnobEnabled = km.hover_knob_enabled;
+  if (typeof km.alsa_wheel_capture === "boolean") state.alsaWheelCapture = km.alsa_wheel_capture;
+  const chkWheel = document.getElementById("chk-alsa-wheel");
+  if (chkWheel) chkWheel.checked = state.alsaWheelCapture;
+  updateKnobFocusUI();
+
+  const enBtn = document.getElementById("btn-km-enable");
+  if (enBtn) {
+    enBtn.classList.toggle("on", Boolean(km.enabled));
+    enBtn.setAttribute("aria-pressed", String(Boolean(km.enabled)));
+    enBtn.textContent = km.enabled ? (km.grabbed ? "INTERCEPTING" : "ON") : "OFF";
+  }
+
+  const dot = document.getElementById("km-dot");
+  if (dot) dot.classList.toggle("online", Boolean(km.active));
+
+  const grid = document.getElementById("km-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
+
+  // Group actions for clean <optgroup> dropdowns
+  const groups = {};
+  (km.actions || []).forEach((a) => {
+    if (!groups[a.group]) groups[a.group] = [];
+    groups[a.group].push(a);
+  });
+
+  const mappings = km.mappings || {};
+  (km.keys || []).forEach((k) => {
+    const current = mappings[k.key] || "passthrough";
+    const card = document.createElement("div");
+    card.className = "bb-keymap-card" + (current !== "passthrough" ? " is-remapped" : "");
+    card.dataset.keyName = k.key;
+    card.dataset.tipTitle = `${k.label} (${k.key})`;
+    card.dataset.tip = `${k.desc} — Linux evdev code ${k.code}. Choose a new action below or press Test to fire it immediately.`;
+
+    const optionsHtml = Object.entries(groups)
+      .map(
+        ([gName, list]) =>
+          `<optgroup label="${gName}">${list
+            .map((a) => `<option value="${a.id}" ${a.id === current ? "selected" : ""}>${a.label}</option>`)
+            .join("")}</optgroup>`
+      )
+      .join("");
+
+    card.innerHTML = `
+      <div class="bb-keymap-head">
+        <div>
+          <span class="bb-keymap-name">${k.label}</span>
+          <span class="bb-mono bb-muted" style="margin-left:6px;">${k.key} · ${k.code}</span>
+        </div>
+        ${current !== "passthrough" ? '<span class="bb-tag-red">REMAPPED</span>' : '<span class="bb-mono bb-muted">DEFAULT</span>'}
+      </div>
+      <div class="bb-keymap-row">
+        <select class="bb-select" aria-label="Action for ${k.label}">${optionsHtml}</select>
+        <button type="button" class="bb-btn bb-btn-secondary bb-btn-sm btn-km-test">Test</button>
+      </div>
+    `;
+
+    const sel = card.querySelector("select");
+    sel.addEventListener("change", async () => {
+      const action = sel.value;
+      const res = await apiPost("/api/keymap", { mappings: { [k.key]: action } });
+      if (res.ok && res.keymap) {
+        renderKeymap(res.keymap);
+        showToast(`Mapped ${k.label} → ${sel.options[sel.selectedIndex].text}`);
+      }
+    });
+
+    card.querySelector(".btn-km-test").addEventListener("click", async () => {
+      const res = await apiPost("/api/keymap/test", { action: sel.value });
+      if (res.ok) {
+        if (res.hw_dsp) renderHardwareDSP(res.hw_dsp);
+        if (res.mixer) updateMixerUI(res.mixer);
+        if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+        showToast(res.message || `Tested ${k.label} action`);
+      } else {
+        showToast(`Test error: ${res.error}`);
+      }
+    });
+
+    grid.appendChild(card);
+  });
+
+  if (km.last_key) highlightPressedKey(km.last_key);
+}
+
+function highlightPressedKey(lk) {
+  if (!lk || !lk.key) return;
+  const sig = `${lk.ts}_${lk.key}_${lk.code}`;
+  const txt = document.getElementById("km-last-key-text");
+  if (txt) txt.textContent = `LAST: ${lk.key} (${lk.ts})`;
+  if (sig === state.lastKeyTs) return;
+  state.lastKeyTs = sig;
+  const card = document.querySelector(`.bb-keymap-card[data-key-name="${lk.key}"]`);
+  if (card) {
+    card.classList.add("just-pressed");
+    setTimeout(() => card.classList.remove("just-pressed"), 550);
+  }
+}
+
+/* ==================== ALSA, DEVICE, HID & HOST DSP ==================== */
 
 function updateMixerUI(mixer) {
   if (!mixer || state.draggingMixer) return;
@@ -647,13 +1576,13 @@ function updateMixerUI(mixer) {
   document.getElementById("val-playback").textContent = `${mixer.playback_volume_pct}%`;
   const btnPb = document.getElementById("btn-mute-playback");
   btnPb.classList.toggle("is-muted", mixer.playback_muted);
-  btnPb.textContent = mixer.playback_muted ? "Muted" : "Mute";
+  btnPb.textContent = mixer.playback_muted ? "MUTED" : "MUTE";
 
   document.getElementById("vol-mic").value = mixer.mic_volume_pct;
   document.getElementById("val-mic").textContent = `${mixer.mic_volume_pct}%`;
   const btnMic = document.getElementById("btn-mute-mic");
   btnMic.classList.toggle("is-muted", mixer.mic_muted);
-  btnMic.textContent = mixer.mic_muted ? "Muted" : "Mute";
+  btnMic.textContent = mixer.mic_muted ? "MUTED" : "MUTE";
 
   const rawHint = document.getElementById("hint-alsa-raw");
   if (rawHint) {
@@ -779,13 +1708,18 @@ function scheduleDspPush() {
   }, 55);
 }
 
+function activateDock(dockId) {
+  document.querySelectorAll(".bb-dock-tab").forEach((b) => b.classList.toggle("active", b.dataset.dock === dockId));
+  document.querySelectorAll(".bb-dock-panel").forEach((p) => p.classList.toggle("active", p.id === `dock-${dockId}`));
+  if (dockId === "eq-studio") drawHardwareEqCurves();
+}
+
 function openEqInDock(eqHex) {
   state.selectedEqHex = eqHex;
-  document.querySelectorAll(".bb-dock-tab").forEach((b) => b.classList.toggle("active", b.dataset.dock === "eq-studio"));
-  document.querySelectorAll(".bb-dock-panel").forEach((p) => p.classList.toggle("active", p.id === "dock-eq-studio"));
+  activateDock("eq-studio");
   if (state.hw && state.hw.eqs) {
     renderHardwareEqSelector(state.hw.eqs);
-    renderHardwareEqTable();
+    renderHardwareEqControls();
     drawHardwareEqCurves();
   }
   document.getElementById("console-dock").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -794,52 +1728,64 @@ function openEqInDock(eqHex) {
 /* ==================== EVENT BINDINGS ==================== */
 
 function bindEvents() {
-  // Theme Toggle
   document.getElementById("btn-theme-toggle").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-bb-theme");
-    applyTheme(cur === "g100" ? "white" : "g100");
+    applyTheme(document.documentElement.getAttribute("data-bb-theme") === "g100" ? "white" : "g100");
   });
 
-  // Clip latch reset
+  document.querySelectorAll(".bb-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyUiMode(btn.dataset.mode));
+  });
+
   document.getElementById("clip-badge").addEventListener("click", () => {
     state.clipLatched = false;
     document.getElementById("clip-badge").classList.remove("hot");
   });
 
-  // Profile manager drawer toggle
-  document.getElementById("btn-toggle-profile-mgr").addEventListener("click", () => {
-    const d = document.getElementById("profile-mgr-drawer");
-    const open = d.style.display === "none";
-    d.style.display = open ? "block" : "none";
+  // Limiter Target & Toggle
+  document.querySelectorAll("#limiter-target-tabs .bb-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.selectedLimiterCmd = parseInt(btn.dataset.drc, 16);
+      renderLimiterStrip();
+    });
   });
 
-  // Quick backup + Named backup + Restore + Auto-boot off + Upload
+  document.getElementById("btn-limiter-toggle").addEventListener("click", async () => {
+    const drc = (state.hw?.drcs || []).find((d) => d.cmd === state.selectedLimiterCmd);
+    if (!drc) return;
+    const res = await apiPost("/api/hw-dsp/param", { cmd: drc.cmd, param_index: 0, value: drc.enabled ? 0 : 1 });
+    if (res.ok && res.drc) {
+      const idx = state.hw.drcs.findIndex((x) => x.cmd === drc.cmd);
+      if (idx >= 0) state.hw.drcs[idx] = res.drc;
+      if (res.chip) updateDspUtilizationMeter(res.chip);
+      renderLimiterStrip();
+      showToast(`${drc.name}: ${res.drc.enabled ? "ON" : "OFF"}`);
+    }
+  });
+
+  // Profile Manager Drawer
+  document.getElementById("btn-toggle-profile-mgr").addEventListener("click", () => {
+    const d = document.getElementById("profile-mgr-drawer");
+    d.style.display = d.style.display === "none" ? "block" : "none";
+  });
   document.getElementById("btn-quick-backup").addEventListener("click", async () => {
     const res = await apiPost("/api/hw-dsp/backup", { name: "" });
     if (res.ok) {
       if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
       showToast(`Verified backup saved: ${res.filename}`);
-    } else {
-      showToast(`Backup failed: ${res.error}`);
     }
   });
-
   document.getElementById("btn-hw-backup").addEventListener("click", async () => {
     const inp = document.getElementById("hw-backup-name");
     const res = await apiPost("/api/hw-dsp/backup", { name: inp.value.trim() });
     if (res.ok) {
       inp.value = "";
       if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
-      showToast(`Saved verified profile: ${res.filename}`);
-    } else {
-      showToast(`Backup failed: ${res.error}`);
+      showToast(`Saved profile: ${res.filename}`);
     }
   });
-
   document.getElementById("btn-hw-restore-factory").addEventListener("click", () => {
     flashProfileFile("factory_backup.json", "Factory Stock");
   });
-
   document.getElementById("btn-hw-autoboot-off").addEventListener("click", async () => {
     const res = await apiPost("/api/hw-dsp/autoboot", { filename: "off" });
     if (res.ok && res.profiles_state) {
@@ -847,7 +1793,6 @@ function bindEvents() {
       showToast("Auto-Boot disabled");
     }
   });
-
   document.getElementById("input-hw-upload").addEventListener("change", async (e) => {
     const file = e.target.files && e.target.files[0];
     e.target.value = "";
@@ -867,46 +1812,162 @@ function bindEvents() {
     }
   });
 
-  // Music EQ quick toggle & jump buttons
+  // EQ quick toggle & jumps
   document.getElementById("btn-toggle-music-eq").addEventListener("click", async () => {
     const eq = state.hw?.eqs?.["0x9B"];
     if (!eq) return;
     const res = await apiPost("/api/hw-dsp/eq", { cmd: 0x9B, enabled: !eq.enabled });
     if (res.ok && res.eq) {
       state.hw.eqs["0x9B"] = res.eq;
+      if (res.chip) updateDspUtilizationMeter(res.chip);
       renderHardwareDSP(state.hw);
       showToast(`Music Out EQ: ${res.eq.enabled ? "ON" : "OFF"}`);
     }
   });
-
   document.getElementById("btn-open-music-eq").addEventListener("click", () => openEqInDock("0x9B"));
   document.querySelectorAll("[data-jump-eq]").forEach((btn) => {
     btn.addEventListener("click", () => openEqInDock(btn.dataset.jumpEq));
   });
 
-  // Unified Reverb selector
+  // Reverb tabs
   document.querySelectorAll("#reverb-mode-tabs .bb-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => selectReverbMode(btn.dataset.reverb));
   });
 
-  // Console Dock tabs
+  // Dock tabs
   document.querySelectorAll(".bb-dock-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      document.querySelectorAll(".bb-dock-tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".bb-dock-panel").forEach((p) => p.classList.remove("active"));
-      tab.classList.add("active");
-      document.getElementById(`dock-${tab.dataset.dock}`).classList.add("active");
-      if (tab.dataset.dock === "eq-studio") drawHardwareEqCurves();
+    tab.addEventListener("click", () => activateDock(tab.dataset.dock));
+  });
+
+  // Hover-to-Focus Physical Knob controls
+  document.getElementById("btn-hover-knob-toggle").addEventListener("click", async () => {
+    const next = !state.hoverKnobEnabled;
+    state.hoverKnobEnabled = next;
+    if (!next) {
+      state.focusedMetric = null;
+      state.pinnedMetric = null;
+      clearFocusClasses();
+    }
+    updateKnobFocusUI();
+    const res = await apiPost("/api/knob-focus", { enabled: next, target: next ? (state.pinnedMetric || state.focusedMetric) : null });
+    if (res.ok && res.keymap) renderKeymap(res.keymap);
+    showToast(`Hover Knob Control: ${next ? "ON" : "OFF"}`);
+  });
+
+  document.getElementById("btn-unpin-knob").addEventListener("click", () => {
+    setPinnedMetric(null, null);
+  });
+
+  document.getElementById("chk-alsa-wheel").addEventListener("change", async (e) => {
+    const checked = e.target.checked;
+    state.alsaWheelCapture = checked;
+    const res = await apiPost("/api/knob-focus", { alsa_wheel: checked });
+    if (res.ok && res.keymap) renderKeymap(res.keymap);
+    showToast(`ALSA Wheel Capture: ${checked ? "ON" : "OFF"}`);
+  });
+
+  // Keyboard P to pin/unpin hovered metric, Esc to unpin
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (e.key === "Escape" && state.pinnedMetric) {
+      setPinnedMetric(null, null);
+    } else if ((e.key === "p" || e.key === "P") && state.hoverKnobEnabled) {
+      if (state.pinnedMetric && (!state.hoveredMeta || state.hoveredMeta.key === state.pinnedMetric.key)) {
+        setPinnedMetric(null, null);
+      } else if (state.hoveredMeta) {
+        const entry = liveControlRegistry.get(state.hoveredMeta.key);
+        setPinnedMetric(state.hoveredMeta, entry ? entry.el : null);
+      }
+    }
+  });
+
+  // Bind hover-focus to EQ Pre-Gain & Vertical Mic Gain
+  const preBox = document.querySelector(".bb-pregain-inline");
+  if (preBox) {
+    bindHoverFocus(
+      preBox,
+      {
+        key: "hw_eq_pregain",
+        kind: "hw_eq_pregain",
+        cmd: 0x9B,
+        label: "EQ Pre-Gain",
+        value: 0,
+        min: -18,
+        max: 12,
+        step: 0.5,
+        unit: "dB",
+      },
+      (val) => {
+        const eq = state.hw?.eqs?.[state.selectedEqHex];
+        if (eq) eq.pregain_db = Number(val);
+        document.getElementById("hw-eq-pregain").value = Number(val);
+        document.getElementById("val-hw-eq-pregain").textContent = `${Number(val).toFixed(2)} dB`;
+        drawHardwareEqCurves();
+      }
+    );
+    preBox.addEventListener("pointerenter", () => {
+      const eq = state.hw?.eqs?.[state.selectedEqHex];
+      const entry = liveControlRegistry.get("hw_eq_pregain");
+      if (eq && entry) {
+        entry.meta.cmd = eq.cmd;
+        entry.meta.value = Number(eq.pregain_db || 0);
+        entry.meta.label = `${eq.name} Pre-Gain`;
+      }
     });
+  }
+
+  const micStrip = document.getElementById("vol-mic")?.closest(".bb-vfader-strip");
+  if (micStrip) {
+    bindHoverFocus(
+      micStrip,
+      {
+        key: "alsa_mic",
+        kind: "alsa_mic",
+        label: "Mic Input Gain",
+        value: 100,
+        min: 0,
+        max: 100,
+        step: 2,
+        unit: "%",
+      },
+      (val) => {
+        const pct = Math.round(Number(val));
+        document.getElementById("vol-mic").value = pct;
+        document.getElementById("val-mic").textContent = `${pct}%`;
+      }
+    );
+  }
+
+  // Key Remapper global controls
+  document.getElementById("btn-km-enable").addEventListener("click", async () => {
+    const next = !(state.keymap && state.keymap.enabled);
+    const res = await apiPost("/api/keymap", { enabled: next });
+    if (res.ok && res.keymap) {
+      renderKeymap(res.keymap);
+      showToast(`Hardware Key Remapper: ${next ? "ON" : "OFF"}`);
+    }
+  });
+  document.getElementById("btn-km-reset").addEventListener("click", async () => {
+    const res = await apiPost("/api/keymap/reset", {});
+    if (res.ok && res.keymap) {
+      renderKeymap(res.keymap);
+      showToast("All hardware keys reset to Default OS Pass-through");
+    }
   });
 
   // EQ Studio apply + pregain
   document.getElementById("hw-eq-pregain").addEventListener("input", (e) => {
     document.getElementById("val-hw-eq-pregain").textContent = `${parseFloat(e.target.value).toFixed(2)} dB`;
+    const eq = state.hw?.eqs?.[state.selectedEqHex];
+    if (eq) {
+      eq.pregain_db = parseFloat(e.target.value);
+      drawHardwareEqCurves();
+    }
   });
   document.getElementById("btn-hw-eq-apply").addEventListener("click", applyCurrentHardwareEq);
 
-  // ALSA Master Volume & Mic Gain
+  // Vertical ALSA faders
   const volPb = document.getElementById("vol-playback");
   volPb.addEventListener("pointerdown", () => { state.draggingMixer = true; });
   volPb.addEventListener("pointerup", () => { state.draggingMixer = false; });
@@ -943,7 +2004,7 @@ function bindEvents() {
     });
   });
 
-  // Diagnostics Test Generator
+  // Diagnostics
   const toneFreq = document.getElementById("tone-freq");
   toneFreq.addEventListener("input", () => { document.getElementById("val-tone-freq").textContent = `${toneFreq.value} Hz`; });
   document.querySelectorAll(".btn-test").forEach((btn) => {
@@ -968,6 +2029,7 @@ function bindEvents() {
     const next = !(state.dsp && state.dsp.enabled);
     const res = await apiPost("/api/dsp/toggle", { enabled: next });
     if (res.dsp) updateDspUI(res.dsp);
+    if (res.offload) updateOffloadUI(res.offload);
     showToast(next ? "Optional Host PipeWire DSP: ACTIVE" : "Host PipeWire DSP: BYPASS");
   });
   const widthSl = document.getElementById("dsp-width");
@@ -1004,7 +2066,10 @@ function bindEvents() {
 }
 
 async function init() {
+  buildMeterSegments();
+  initTooltipEngine();
   applyTheme(localStorage.getItem("bb_gs3_theme") || "g100");
+  applyUiMode(localStorage.getItem("bb_gs3_ui_mode") || "simple");
   bindEvents();
 
   const res = await fetch("/api/state");
@@ -1014,7 +2079,9 @@ async function init() {
   updateMixerUI(data.mixer);
   renderHardwareDSP(data.hw_dsp);
   renderHardwareProfiles(data.hw_profiles);
+  renderKeymap(data.keymap);
   updateDspUI(data.dsp);
+  updateOffloadUI(data.offload);
   updateMeters(data.levels);
 
   const es = new EventSource("/api/events");
@@ -1024,7 +2091,10 @@ async function init() {
     if (msg.stream) updateStreamUI(msg.stream);
     if (msg.mixer) updateMixerUI(msg.mixer);
     if (msg.hid_events && msg.hid_events.length) renderHidEvents(msg.hid_events);
-    if (msg.hw_telemetry && msg.hw_telemetry.available) updateTelemetryPill(msg.hw_telemetry.chip);
+    if (msg.last_key) highlightPressedKey(msg.last_key);
+    if (msg.knob_update) handleKnobUpdate(msg.knob_update);
+    if (msg.hw_telemetry && msg.hw_telemetry.available) updateDspUtilizationMeter(msg.hw_telemetry.chip);
+    if (msg.offload) updateOffloadUI(msg.offload);
     if (msg.tone) {
       document.getElementById("tone-status").textContent = msg.tone.running ? `PLAYING ${msg.tone.mode}` : "READY";
     }

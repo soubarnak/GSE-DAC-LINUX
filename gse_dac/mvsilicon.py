@@ -280,6 +280,98 @@ EFFECT_SCHEMAS: dict[int, dict[str, Any]] = {
     },
 }
 
+# Defined Hardware Anti-Clip Limiter / DRC Presets (applied directly to 0x98 Music / 0x99 Mic / 0x9A Rec DRC)
+LIMITER_PRESETS: dict[str, dict[str, Any]] = {
+    "Off (Bypass)": {
+        "description": "Bypass hardware dynamics processing completely.",
+        "values": {0: ("H", 0)},
+    },
+    "Gentle Glue (-3.5 dB)": {
+        "description": "Smooth 4:1 compression starting at -3.5 dB to tame loud peaks naturally without pumping.",
+        "values": {
+            0: ("H", 1),
+            1: ("H", 250),
+            2: ("H", 0),
+            7: ("h", -350),
+            10: ("H", 4),
+            13: ("H", 8),
+            16: ("H", 250),
+            17: ("H", 4096),
+            18: ("H", 4096),
+        },
+    },
+    "Smooth Mastering (-2.0 dB)": {
+        "description": "10:1 mastering soft limiter at -2.0 dB for warm, clip-free high-volume listening.",
+        "values": {
+            0: ("H", 1),
+            1: ("H", 280),
+            2: ("H", 0),
+            7: ("h", -200),
+            10: ("H", 10),
+            13: ("H", 5),
+            16: ("H", 180),
+            17: ("H", 4096),
+            18: ("H", 4096),
+        },
+    },
+    "Brickwall Anti-Clip (-1.0 dB)": {
+        "description": "Ultra-fast 100:1 brickwall ceiling at -1.0 dB preventing any 16-bit DAC digital clipping.",
+        "values": {
+            0: ("H", 1),
+            1: ("H", 300),
+            2: ("H", 0),
+            7: ("h", -100),
+            10: ("H", 100),
+            13: ("H", 2),
+            16: ("H", 120),
+            17: ("H", 4096),
+            18: ("H", 4096),
+        },
+    },
+    "Multiband Broadcast (3-Band)": {
+        "description": "Full 2-band split (280 Hz) + master brickwall limiter for studio-level loudness & clarity.",
+        "values": {
+            0: ("H", 1),
+            1: ("H", 280),
+            2: ("H", 4),
+            5: ("h", -600),
+            6: ("h", -500),
+            7: ("h", -150),
+            8: ("H", 6),
+            9: ("H", 5),
+            10: ("H", 60),
+            11: ("H", 10),
+            12: ("H", 6),
+            13: ("H", 2),
+            14: ("H", 280),
+            15: ("H", 180),
+            16: ("H", 140),
+            17: ("H", 4350),
+            18: ("H", 4096),
+        },
+    },
+}
+
+# Defined Hardware Noise Suppression / Expander Presets (0x81 Music / 0x82 Mic)
+NOISE_PRESETS: dict[str, dict[str, Any]] = {
+    "Off": {
+        "description": "Bypass hardware noise suppression expander.",
+        "values": {0: ("H", 0)},
+    },
+    "Light Room (-54 dB)": {
+        "description": "Gentle 3:1 downward expander for quiet bedrooms or treated spaces.",
+        "values": {0: ("H", 1), 1: ("h", -5400), 2: ("H", 3), 3: ("H", 3), 4: ("H", 120)},
+    },
+    "Studio Desk (-46 dB)": {
+        "description": "Balanced 4:1 noise gate tuned for laptop fans and keyboard bleed.",
+        "values": {0: ("H", 1), 1: ("h", -4600), 2: ("H", 4), 3: ("H", 2), 4: ("H", 90)},
+    },
+    "Noisy Fan / AC (-38 dB)": {
+        "description": "Aggressive 6:1 suppression for loud AC units, ceiling fans, or street hum.",
+        "values": {0: ("H", 1), 1: ("h", -3800), 2: ("H", 6), 3: ("H", 2), 4: ("H", 70)},
+    },
+}
+
 DRC_SLOTS: dict[int, str] = {
     0x98: "Music DRC (3-Band)",
     0x99: "Mic DRC (3-Band)",
@@ -620,6 +712,12 @@ class MVSiliconHardwareDSP:
                         gains.append(self._decode_gain(cmd, raw))
 
                 codec = self._read_codec_telemetry_unlocked()
+                active_count = (
+                    sum(1 for e in effects if e["enabled"])
+                    + sum(1 for d in drcs if d["enabled"])
+                    + sum(1 for eq in eqs.values() if eq["enabled"])
+                )
+                self.chip_info["active_module_count"] = active_count
 
                 return {
                     "available": True,
@@ -627,6 +725,8 @@ class MVSiliconHardwareDSP:
                     "codec": codec,
                     "effects": effects,
                     "drcs": drcs,
+                    "limiter_presets": {k: v["description"] for k, v in LIMITER_PRESETS.items()},
+                    "noise_presets": {k: v["description"] for k, v in NOISE_PRESETS.items()},
                     "eqs": eqs,
                     "gains": gains,
                     "presets": [
@@ -656,7 +756,13 @@ class MVSiliconHardwareDSP:
                 self._xfer_unlocked(cmd, bytes([param_index]) + struct.pack(f"<{fmt}", raw_val))
                 _, after = self._xfer_unlocked(cmd)
                 drc_dec = self._decode_drc(cmd, after)
-                return {"ok": True, "cmd": cmd, "enabled": drc_dec["enabled"], "drc": drc_dec}
+                return {
+                    "ok": True,
+                    "cmd": cmd,
+                    "enabled": drc_dec["enabled"],
+                    "drc": drc_dec,
+                    "chip": self._read_chip_info_unlocked(),
+                }
 
             if cmd not in EFFECT_SCHEMAS:
                 return {"ok": False, "error": f"Unknown hardware effect 0x{cmd:02X}"}
@@ -670,7 +776,59 @@ class MVSiliconHardwareDSP:
             packed = struct.pack(f"<{fmt}", raw_val)
             self._xfer_unlocked(cmd, bytes([param_index]) + packed)
             _, after = self._xfer_unlocked(cmd)
-            return {"ok": True, "effect": self._decode_effect(cmd, after)}
+            return {
+                "ok": True,
+                "effect": self._decode_effect(cmd, after),
+                "chip": self._read_chip_info_unlocked(),
+            }
+
+    def apply_limiter_preset(self, cmd: int, preset_name: str) -> dict[str, Any]:
+        """Apply a named anti-clip limiter preset directly to a hardware 3-Band DRC block (0x98/0x99/0x9A)."""
+        if cmd not in DRC_SLOTS:
+            return {"ok": False, "error": f"Invalid DRC slot 0x{cmd:02X}"}
+        if preset_name not in LIMITER_PRESETS:
+            return {"ok": False, "error": f"Unknown limiter preset: {preset_name}"}
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            _, raw = self._xfer_unlocked(cmd)
+            if len(raw) < 39:
+                return {"ok": False, "error": "Failed to read current hardware DRC block"}
+            buf = bytearray(raw[:39])
+            for idx, (fmt, val) in LIMITER_PRESETS[preset_name]["values"].items():
+                struct.pack_into(f"<{fmt}", buf, 1 + idx * 2, val)
+            self._xfer_unlocked(cmd, bytes(buf))
+            _, after = self._xfer_unlocked(cmd)
+            return {
+                "ok": True,
+                "preset": preset_name,
+                "drc": self._decode_drc(cmd, after),
+                "chip": self._read_chip_info_unlocked(),
+            }
+
+    def apply_noise_preset(self, cmd: int, preset_name: str) -> dict[str, Any]:
+        """Apply a named noise suppression preset directly to 0x81 (Music) or 0x82 (Mic)."""
+        if cmd not in (0x81, 0x82):
+            return {"ok": False, "error": f"Invalid noise suppressor slot 0x{cmd:02X}"}
+        if preset_name not in NOISE_PRESETS:
+            return {"ok": False, "error": f"Unknown noise preset: {preset_name}"}
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            _, raw = self._xfer_unlocked(cmd)
+            if len(raw) < 11:
+                return {"ok": False, "error": "Failed to read current hardware noise suppressor block"}
+            buf = bytearray(raw[:11])
+            for idx, (fmt, val) in NOISE_PRESETS[preset_name]["values"].items():
+                struct.pack_into(f"<{fmt}", buf, 1 + idx * 2, val)
+            self._xfer_unlocked(cmd, bytes(buf))
+            _, after = self._xfer_unlocked(cmd)
+            return {
+                "ok": True,
+                "preset": preset_name,
+                "effect": self._decode_effect(cmd, after),
+                "chip": self._read_chip_info_unlocked(),
+            }
 
     def set_eq(self, cmd: int, data: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -718,7 +876,11 @@ class MVSiliconHardwareDSP:
 
             self._xfer_unlocked(cmd, bytes(buf))
             _, after = self._xfer_unlocked(cmd)
-            return {"ok": True, "eq": self._decode_eq(cmd, after)}
+            return {
+                "ok": True,
+                "eq": self._decode_eq(cmd, after),
+                "chip": self._read_chip_info_unlocked(),
+            }
 
     def set_gain(self, cmd: int, gain_db: float | None = None, muted: bool | None = None) -> dict[str, Any]:
         with self._lock:

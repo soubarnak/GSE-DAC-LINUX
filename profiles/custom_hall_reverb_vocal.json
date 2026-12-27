@@ -2,7 +2,7 @@
   "format": "gse-dac-mvsilicon-profile-v1",
   "name": "custom_hall_reverb_vocal",
   "notes": "16-param Hardware Pro Hall Reverb (RT60 2.8s) + Hardware Echo (210ms) + Mic Noise Suppressor & DRC + Flat Music",
-  "created_at": "2026-12-27T11:51:53+0530",
+  "created_at": "2026-12-27T12:16:17+0530",
   "chip": {
     "vendor": "MVSILICON",
     "chip_id_hex": "0x20",

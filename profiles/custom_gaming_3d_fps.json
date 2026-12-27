@@ -2,7 +2,7 @@
   "format": "gse-dac-mvsilicon-profile-v1",
   "name": "custom_gaming_3d_fps",
   "notes": "Hardware Music 3D (85%) + FPS Footstep 10-Band EQ + Soft Peak Limiter + Tight Comms Mic Gate & DRC",
-  "created_at": "2026-12-27T11:51:53+0530",
+  "created_at": "2026-12-27T12:16:17+0530",
   "chip": {
     "vendor": "MVSILICON",
     "chip_id_hex": "0x20",

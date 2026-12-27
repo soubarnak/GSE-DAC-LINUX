@@ -1,39 +1,44 @@
 <!DOCTYPE html>
-<html lang="en" data-bb-theme="g100">
+<html lang="en" data-bb-theme="g100" data-ui-mode="simple">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bongbetic GSE-DAC — Hardware DSP Control Panel</title>
+  <title>Bongbetic GSE-DAC — Hardware DSP Studio Console</title>
   <link rel="icon" type="image/x-icon" href="/brand/favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <!-- CARBON UI SHELL HEADER (48px) -->
-  <header class="bb-header bb-glass-subtle">
+  <header class="bb-header">
     <div class="bb-header-left">
-      <img src="/brand/wordmark-dark.png" alt="Bongbetic" class="bb-wordmark bb-wordmark-dark" height="22" />
-      <img src="/brand/wordmark-light.png" alt="Bongbetic" class="bb-wordmark bb-wordmark-light" height="22" />
+      <img src="/brand/wordmark-dark.png" alt="Bongbetic" class="bb-wordmark bb-wordmark-dark" height="20" />
+      <img src="/brand/wordmark-light.png" alt="Bongbetic" class="bb-wordmark bb-wordmark-light" height="20" />
       <span class="bb-divider" aria-hidden="true"></span>
-      <span class="bb-app-name">GSE-DAC Console</span>
-      <span class="bb-status-chip" id="status-chip">
+      <span class="bb-app-name">GSE-DAC Studio</span>
+      <span class="bb-status-chip" id="status-chip" data-tip-title="GS3 USB Hardware Status" data-tip="Live connection state to the MVSILICON BP1048B2 32-bit DSP over USB Interface 4 (ACPWorkbench HID).">
         <span class="bb-dot" id="conn-dot"></span>
         <span id="status-text">PROBING</span>
       </span>
     </div>
 
     <div class="bb-header-right">
-      <div class="bb-metric" title="BP1048B2 240 MHz Hardware DSP Utilization">
-        <span class="bb-metric-lbl">SILICON DSP</span>
-        <span class="bb-mono" id="pill-cpu">--%</span>
+      <div class="bb-knob-focus-bar">
+        <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-hover-knob-toggle" aria-pressed="true" data-tip-title="Hover-to-Focus Physical Knob" data-tip="When ON, hovering over any knob, EQ band, or fader dynamically assigns the GS3's physical Volume knob to adjust that metric granularly. Press P or middle-click a control to pin it; Esc to unpin.">
+          Hover Knob: ON
+        </button>
+        <div class="bb-knob-focus-pill" id="knob-focus-pill" data-tip-title="Active Physical Knob Target" data-tip="Shows what the GS3's physical Volume Up/Down knob currently controls. Hover any metric in the console to retarget it live.">
+          <span class="bb-mono" id="knob-focus-text">KNOB → System Vol</span>
+          <button type="button" class="bb-knob-unpin" id="btn-unpin-knob" style="display:none;" title="Unpin knob target (Esc)">×</button>
+        </div>
       </div>
-      <div class="bb-metric">
+      <div class="bb-mode-switch" role="group" aria-label="Interface Complexity Mode" data-tip-title="Simple / Advanced Mode" data-tip="Simple shows essential knobs, vertical meters, limiter presets, and reverb. Advanced unlocks all 16 Pro Hall knobs, extra FX, 6-engine parametric EQ table, 16-ch vertical mixer, codec registers, and diagnostics.">
+        <button type="button" class="bb-mode-btn active" data-mode="simple">Simple</button>
+        <button type="button" class="bb-mode-btn" data-mode="advanced">Advanced</button>
+      </div>
+      <div class="bb-metric hide-sm" data-tip-title="USB Audio Clock" data-tip="Active hardware sample rate and bit depth reported by /proc/asound/card0/stream0. UAC 1.0 supports 44.1 kHz or 48 kHz 16-bit stereo.">
         <span class="bb-metric-lbl">CLOCK</span>
-        <span class="bb-mono" id="pill-rate">48 kHz</span>
-      </div>
-      <div class="bb-metric hide-sm">
-        <span class="bb-metric-lbl">CHIP</span>
-        <span class="bb-mono" id="pill-chip">BP1048B2</span>
+        <span class="bb-mono" id="pill-rate">48 kHz · 16b</span>
       </div>
       <button type="button" class="bb-btn bb-btn-ghost bb-btn-sm" id="btn-theme-toggle" title="Switch Carbon g100 Dark / White Light theme">
         Light Theme
@@ -42,75 +47,124 @@
   </header>
 
   <div class="bb-shell">
-    <!-- WARNING BANNER IF INTERFACE 4 LOCKED -->
+    <!-- INTERFACE 4 LOCKED WARNING -->
     <div class="bb-notice" id="hw-unavailable" style="display:none;">
       <strong>Hardware DSP Interface 4 is locked.</strong>
       Install <code>99-gs3-dac.rules</code> and reload udev to control the BP1048B2 silicon directly.
     </div>
 
-    <!-- MASTER CONTROL STRIP: VOLUME, MIC GAIN, STEREO VU -->
-    <section class="bb-master-bar">
-      <div class="bb-master-cell">
-        <div class="bb-field-head">
-          <label for="vol-playback" class="bb-label">OUTPUT VOLUME</label>
-          <div class="bb-inline">
-            <span class="bb-mono bb-val" id="val-playback">--%</span>
-            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-playback">Mute</button>
+    <!-- HERO STUDIO METERING & CONTROL DECK -->
+    <section class="bb-hero-deck">
+      <!-- 1. VERTICAL MASTER FADER BAY & STEREO VU TOWER -->
+      <div class="bb-hero-card bb-master-bay">
+        <div class="bb-hero-eyebrow">MASTER CONSOLE · VERTICAL LEVELS</div>
+        <div class="bb-fader-bay">
+          <!-- Output Volume Vertical Fader -->
+          <div class="bb-vfader-strip" data-tip-title="Hardware Output Volume" data-tip="Controls the GS3 USB Audio Class PCM playback hardware gain register (ALSA 0–999). Drag vertically for smooth level control.">
+            <span class="bb-mono bb-vfader-val" id="val-playback">--%</span>
+            <div class="bb-vfader-well">
+              <div class="bb-vfader-ticks" aria-hidden="true">
+                <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+              </div>
+              <input type="range" class="bb-vfader" id="vol-playback" min="0" max="100" value="72" aria-label="Output Volume" />
+            </div>
+            <span class="bb-vfader-lbl">OUT</span>
+            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-playback">MUTE</button>
           </div>
-        </div>
-        <input type="range" class="bb-slider" id="vol-playback" min="0" max="100" value="72" />
-      </div>
 
-      <div class="bb-master-cell">
-        <div class="bb-field-head">
-          <label for="vol-mic" class="bb-label">MIC INPUT GAIN</label>
-          <div class="bb-inline">
-            <span class="bb-mono bb-val" id="val-mic">--%</span>
-            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-mic">Mute</button>
+          <!-- Mic Input Gain Vertical Fader -->
+          <div class="bb-vfader-strip" data-tip-title="Hardware Mic Input Gain" data-tip="Controls the GS3 stereo microphone ADC hardware gain register (ALSA 0–3996, up to +15.6 dB).">
+            <span class="bb-mono bb-vfader-val" id="val-mic">--%</span>
+            <div class="bb-vfader-well">
+              <div class="bb-vfader-ticks" aria-hidden="true">
+                <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+              </div>
+              <input type="range" class="bb-vfader" id="vol-mic" min="0" max="100" value="100" aria-label="Mic Input Gain" />
+            </div>
+            <span class="bb-vfader-lbl">MIC</span>
+            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-mic">MUTE</button>
           </div>
-        </div>
-        <input type="range" class="bb-slider" id="vol-mic" min="0" max="100" value="100" />
-      </div>
 
-      <div class="bb-master-cell bb-vu-cell">
-        <div class="bb-field-head">
-          <span class="bb-label">LIVE STEREO OUTPUT (dBFS)</span>
-          <div class="bb-inline">
-            <span class="bb-mono bb-muted" id="db-lr">-60.0 / -60.0</span>
-            <button type="button" class="bb-clip-tag" id="clip-badge" title="Click to reset clip latch">CLIP</button>
-          </div>
-        </div>
-        <div class="bb-vu-stack">
-          <div class="bb-vu-row">
-            <span class="bb-vu-ch">L</span>
-            <div class="bb-vu-track">
-              <div class="bb-vu-fill" id="meter-l"></div>
-              <div class="bb-vu-peak" id="peak-l"></div>
+          <!-- Tall Vertical Stereo VU / Peak Meter Tower -->
+          <div class="bb-vu-tower" data-tip-title="Live Stereo Output Meter (dBFS)" data-tip="Real-time RMS and Peak hold metering sampled from the GS3 monitor stream. Click CLIP to reset a latched digital overload indicator.">
+            <div class="bb-vu-tower-top">
+              <button type="button" class="bb-clip-led" id="clip-badge" title="Click to reset clip latch">CLIP</button>
+            </div>
+            <div class="bb-vu-tower-body">
+              <div class="bb-vu-scale" aria-hidden="true">
+                <span>0</span><span>-3</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span><span>-60</span>
+              </div>
+              <div class="bb-vu-col">
+                <div class="bb-vu-bar-vert" id="vu-track-l">
+                  <div class="bb-vu-leds" id="vu-leds-l"></div>
+                  <div class="bb-vu-peak-vert" id="peak-l"></div>
+                </div>
+                <span class="bb-mono bb-vu-num" id="db-l">-60</span>
+                <span class="bb-vfader-lbl">L</span>
+              </div>
+              <div class="bb-vu-col">
+                <div class="bb-vu-bar-vert" id="vu-track-r">
+                  <div class="bb-vu-leds" id="vu-leds-r"></div>
+                  <div class="bb-vu-peak-vert" id="peak-r"></div>
+                </div>
+                <span class="bb-mono bb-vu-num" id="db-r">-60</span>
+                <span class="bb-vfader-lbl">R</span>
+              </div>
             </div>
           </div>
-          <div class="bb-vu-row">
-            <span class="bb-vu-ch">R</span>
-            <div class="bb-vu-track">
-              <div class="bb-vu-fill" id="meter-r"></div>
-              <div class="bb-vu-peak" id="peak-r"></div>
-            </div>
+        </div>
+      </div>
+
+      <!-- 2. HIGH-READABILITY SILICON DSP UTILIZATION METER -->
+      <div class="bb-hero-card bb-dsp-meter-card" data-tip-title="BP1048B2 Silicon DSP Utilization" data-tip="Live compute budget of the GS3's onboard 32-bit Andes RISC+DSP processor (240 MHz clock budget from CMD 0x02). Green (0–62%): Optimal headroom. Amber (63–83%): High studio load. Crimson (84–100%): Near ceiling — bypass an unused effect if audio ever glitches.">
+        <div class="bb-dsp-head">
+          <div>
+            <div class="bb-hero-eyebrow">ON-CHIP SILICON DSP UTILIZATION</div>
+            <div class="bb-dsp-chip-sub" id="pill-chip">MVSILICON BP1048B2 · 0% HOST CPU</div>
+          </div>
+          <span class="bb-zone-badge" id="dsp-zone-badge">OPTIMAL</span>
+        </div>
+
+        <div class="bb-dsp-big-row">
+          <div class="bb-dsp-big-pct"><span id="dsp-cpu-pct">--</span><small>%</small></div>
+          <div class="bb-dsp-stats">
+            <div class="bb-dsp-stat"><span class="bb-metric-lbl">CLOCK LOAD</span><span class="bb-mono" id="dsp-mhz">-- / 240 MHz</span></div>
+            <div class="bb-dsp-stat"><span class="bb-metric-lbl">FREE HEADROOM</span><span class="bb-mono" id="dsp-free-pct">--%</span></div>
+            <div class="bb-dsp-stat"><span class="bb-metric-lbl">ACTIVE MODULES</span><span class="bb-mono" id="dsp-active-mods">-- / 48</span></div>
+          </div>
+        </div>
+
+        <div class="bb-led-meter" id="dsp-led-bar" role="meter" aria-label="DSP CPU Utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+        <div class="bb-led-scale" aria-hidden="true">
+          <span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span>
+        </div>
+
+        <!-- LIVE SYSTEM CPU -> BP1048B2 DSP OFFLOAD STRIP -->
+        <div class="bb-offload-box" data-tip-title="System CPU → BP1048B2 DSP Offload" data-tip="Shows how much audio processing is offloaded from your laptop CPU onto the GS3's BP1048B2 DSP silicon. HOST AUDIO and SYSTEM CPU are measured live from /proc; EST. SAVED estimates single-core laptop CPU saved by running these EQ, DRC, Reverb, and Noise Gate stages on-chip instead of in software.">
+          <div class="bb-offload-head">
+            <span class="bb-metric-lbl">CPU → DSP OFFLOAD</span>
+            <span class="bb-offload-pill" id="offload-pct-pill">--% HARDWARE</span>
+          </div>
+          <div class="bb-offload-bar" aria-hidden="true">
+            <div class="bb-offload-hw" id="offload-hw-fill" style="width:0%"></div>
+          </div>
+          <div class="bb-offload-stats">
+            <div><span class="bb-metric-lbl">HOST AUDIO</span> <span class="bb-mono" id="offload-host-audio">--%</span></div>
+            <div><span class="bb-metric-lbl">SYSTEM CPU</span> <span class="bb-mono" id="offload-sys-cpu">--%</span></div>
+            <div><span class="bb-metric-lbl">EST. SAVED</span> <span class="bb-mono" id="offload-saved">~--% core</span></div>
           </div>
         </div>
       </div>
-    </section>
 
-    <!-- HARDWARE PROFILE & BACKUP DECK -->
-    <section class="bb-deck">
-      <div class="bb-deck-left">
-        <span class="bb-section-eyebrow">HARDWARE PROFILE</span>
+      <!-- 3. HARDWARE PROFILE & BRICK-PROOF BACKUP DECK -->
+      <div class="bb-hero-card bb-profile-deck">
+        <div class="bb-hero-eyebrow">HARDWARE PROFILES · AUTO-BOOT</div>
         <div class="bb-profile-pills" id="quick-profile-pills"></div>
-      </div>
-      <div class="bb-deck-right">
-        <button type="button" class="bb-btn bb-btn-secondary bb-btn-sm" id="btn-quick-backup">Backup Live State</button>
-        <button type="button" class="bb-btn bb-btn-ghost bb-btn-sm" id="btn-hw-restore-factory">Restore Factory</button>
-        <button type="button" class="bb-btn bb-btn-ghost bb-btn-sm" id="btn-toggle-profile-mgr">
-          Profiles &amp; Auto-Boot ▾
-        </button>
+        <div class="bb-deck-actions">
+          <button type="button" class="bb-btn bb-btn-secondary bb-btn-xs" id="btn-quick-backup" data-tip-title="Backup Live Chip State" data-tip="Reads all 48 DSP SRAM slots (0x81–0xB0) into a SHA-256 verified JSON backup inside profiles/.">Backup Live</button>
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-hw-restore-factory" data-tip-title="Restore Factory Stock" data-tip="Flashes profiles/factory_backup.json back to the BP1048B2 chip and verifies all 48 slots.">Restore Factory</button>
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-toggle-profile-mgr">Manager ▾</button>
+        </div>
       </div>
     </section>
 
@@ -129,56 +183,75 @@
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-sm" id="btn-hw-autoboot-off">Disable Auto-Boot</button>
         </div>
       </div>
-
       <div class="bb-save-bar">
         <input type="text" class="bb-input" id="hw-backup-name" placeholder="Save current chip state as custom profile (e.g. my_studio_mix)..." maxlength="48" />
         <button type="button" class="bb-btn bb-btn-primary bb-btn-sm" id="btn-hw-backup">Save Snapshot</button>
       </div>
-
       <div class="bb-profile-table" id="hw-profile-list"></div>
     </section>
 
-    <!-- SIMPLIFIED 2-COLUMN HARDWARE CONTROL PANEL -->
+    <!-- DEDICATED HARDWARE ANTI-CLIP LIMITER STRIP -->
+    <section class="bb-limiter-strip" id="limiter-strip">
+      <div class="bb-limiter-top">
+        <div class="bb-inline" style="flex-wrap:wrap;">
+          <div>
+            <span class="bb-eyebrow">ANTI-CLIP PROTECTION · 0% HOST CPU</span>
+            <h2 class="bb-limiter-title">Hardware Limiter &amp; Dynamics</h2>
+          </div>
+          <div class="bb-seg-group adv-only" id="limiter-target-tabs">
+            <button type="button" class="bb-seg-btn active" data-drc="0x98">Music (0x98)</button>
+            <button type="button" class="bb-seg-btn" data-drc="0x99">Mic (0x99)</button>
+            <button type="button" class="bb-seg-btn" data-drc="0x9A">Rec (0x9A)</button>
+          </div>
+        </div>
+        <div class="bb-inline" style="flex-wrap:wrap;">
+          <div class="bb-limiter-presets" id="limiter-preset-bar"></div>
+          <button type="button" class="bb-toggle" id="btn-limiter-toggle" aria-pressed="false">OFF</button>
+        </div>
+      </div>
+
+      <div class="bb-limiter-knobs" id="limiter-knobs-host"></div>
+      <div class="bb-limiter-adv adv-only" id="limiter-adv-host"></div>
+    </section>
+
+    <!-- 2-COLUMN TACTILE ROTARY KNOB SURFACES -->
     <main class="bb-control-grid">
-      <!-- LEFT COLUMN: MUSIC OUTPUT HARDWARE DSP -->
+      <!-- LEFT SURFACE: MUSIC OUTPUT DSP -->
       <section class="bb-panel">
         <div class="bb-panel-head">
           <div>
             <span class="bb-eyebrow">PLAYBACK PATH · ON-CHIP SILICON</span>
-            <h2>Music Output DSP</h2>
+            <h2>Music Output Surface</h2>
           </div>
           <span class="bb-tag-red">0% HOST CPU</span>
         </div>
 
-        <!-- Quick EQ Summary Card -->
+        <!-- Live Music EQ Summary Card -->
         <div class="bb-module bb-eq-summary" id="music-eq-card">
           <div class="bb-module-top">
-            <div class="bb-module-title">
-              <span>10-Band Music Parametric EQ</span>
+            <div class="bb-module-title" data-tip-title="Music Out 10-Band Parametric EQ (0x9B)" data-tip="Hardware biquad equalizer applied directly to the USB Music playback stream inside the BP1048B2 silicon.">
+              <span>10-Band Music EQ</span>
               <span class="bb-mono bb-muted" id="music-eq-meta">0x9B</span>
             </div>
             <div class="bb-inline">
-              <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-open-music-eq">Edit Bands</button>
+              <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-open-music-eq">Edit EQ</button>
               <button type="button" class="bb-toggle" id="btn-toggle-music-eq" aria-pressed="false">OFF</button>
             </div>
           </div>
           <canvas id="mini-eq-canvas" width="520" height="72" class="bb-mini-canvas"></canvas>
         </div>
 
-        <!-- Primary Music Modules -->
+        <!-- Primary Music Rotary Knob Racks -->
         <div class="bb-module-stack" id="music-primary-fx"></div>
 
-        <!-- Music 3-Band Limiter / DRC -->
-        <div class="bb-module-stack" id="music-drc-host" style="margin-top:8px;"></div>
-
-        <!-- Collapsible Secondary Music FX -->
-        <details class="bb-accordion">
-          <summary class="bb-accordion-sum">More Music Effects (Chorus, Vocal Cut, Delay, Phase, Pitch)</summary>
-          <div class="bb-module-stack" id="music-extra-fx" style="padding-top:10px;"></div>
-        </details>
+        <!-- Advanced-only Extra Music FX -->
+        <div class="adv-only" style="margin-top:14px;">
+          <div class="bb-subhead">Extended Music Processors (Chorus, Vocal Cut, Delay, Phase, Pitch)</div>
+          <div class="bb-module-stack" id="music-extra-fx"></div>
+        </div>
       </section>
 
-      <!-- RIGHT COLUMN: MIC, NOISE CANCELLATION & HARDWARE REVERB -->
+      <!-- RIGHT SURFACE: MIC, NOISE CANCELLATION & REVERB -->
       <section class="bb-panel">
         <div class="bb-panel-head">
           <div>
@@ -188,54 +261,56 @@
           <span class="bb-tag-red">REAL-TIME</span>
         </div>
 
-        <!-- Noise Cancellation & Feedback Block -->
-        <div class="bb-subhead">Noise Suppression &amp; Anti-Feedback</div>
+        <!-- Noise Cancellation with Quick Presets -->
+        <div class="bb-subhead">
+          <span>Noise Suppression &amp; Anti-Feedback</span>
+          <div class="bb-inline" id="mic-noise-presets"></div>
+        </div>
         <div class="bb-module-stack" id="mic-noise-fx"></div>
 
-        <!-- Unified Hardware Reverb & Echo Selector -->
+        <!-- Unified Hardware Reverb & Echo Deck -->
         <div class="bb-subhead" style="margin-top:14px;">Hardware Reverb &amp; Echo Engine</div>
         <div class="bb-module bb-reverb-deck">
           <div class="bb-reverb-tabs" id="reverb-mode-tabs">
-            <button type="button" class="bb-seg-btn" data-reverb="off">Off</button>
-            <button type="button" class="bb-seg-btn" data-reverb="0x8A">Room</button>
-            <button type="button" class="bb-seg-btn" data-reverb="0x8B">Plate</button>
-            <button type="button" class="bb-seg-btn" data-reverb="0x8C">Pro Hall</button>
+            <button type="button" class="bb-seg-btn" data-reverb="off" data-tip-title="Reverb Off" data-tip="Bypass all three hardware reverb engines on the microphone path.">Off</button>
+            <button type="button" class="bb-seg-btn" data-reverb="0x8A" data-tip-title="Room Reverb (0x8A)" data-tip="Lightweight classic room reverb with Dry, Wet, Width, Room Size, and Damping.">Room</button>
+            <button type="button" class="bb-seg-btn" data-reverb="0x8B" data-tip-title="Studio Plate Reverb (0x8B)" data-tip="Lush studio plate reverb with modulation, diffusion, decay, pre-delay, and HF damping.">Plate</button>
+            <button type="button" class="bb-seg-btn" data-reverb="0x8C" data-tip-title="Pro Hall Reverb (0x8C)" data-tip="Flagship 16-parameter algorithmic hall reverb with RT60 up to 15s, early reflections, wander, and spin.">Pro Hall</button>
           </div>
           <div id="active-reverb-controls" class="bb-reverb-body"></div>
           <div id="mic-echo-host" style="margin-top:10px;"></div>
         </div>
 
-        <!-- Mic Dynamics & Broadcast EQ -->
-        <div class="bb-subhead" style="margin-top:14px;">Broadcast Dynamics &amp; Mic EQ</div>
-        <div class="bb-module-stack" id="mic-drc-host"></div>
-        <div class="bb-quick-links" style="margin-top:8px;">
-          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9F">Edit Mic Out EQ</button>
+        <!-- Quick Mic EQ Links -->
+        <div class="bb-quick-links" style="margin-top:10px;">
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9F">Mic Out EQ</button>
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9E">Reverb EQ (Abbey Rd)</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9C">Mic Bypass EQ</button>
-          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9E">Mic Reverb EQ</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9D">Mic Echo EQ</button>
         </div>
 
-        <!-- Collapsible Vocal & Pitch FX -->
-        <details class="bb-accordion">
-          <summary class="bb-accordion-sum">Voice Changer, Auto-Tune &amp; Pitch Shifter</summary>
-          <div class="bb-module-stack" id="mic-voice-fx" style="padding-top:10px;"></div>
-        </details>
+        <!-- Advanced-only Voice & Pitch FX -->
+        <div class="adv-only" style="margin-top:14px;">
+          <div class="bb-subhead">Voice Changer, Auto-Tune &amp; Pitch Shifters</div>
+          <div class="bb-module-stack" id="mic-voice-fx"></div>
+        </div>
       </section>
     </main>
 
-    <!-- ADVANCED CONSOLE WORKSPACE DOCK (ALL DEEP CAPABILITIES) -->
+    <!-- BOTTOM CONSOLE WORKSPACE DOCK (EQ STUDIO, 16-CH VERTICAL MIXER, DIAGNOSTICS, HOST DSP) -->
     <section class="bb-console-dock" id="console-dock">
       <div class="bb-dock-tabs" role="tablist">
-        <button type="button" class="bb-dock-tab active" data-dock="eq-studio">Parametric EQ Studio (6 Engines)</button>
-        <button type="button" class="bb-dock-tab" data-dock="mixer-16">16-Ch Internal Hardware Mixer</button>
-        <button type="button" class="bb-dock-tab" data-dock="diagnostics">Diagnostics, Codecs &amp; HID</button>
-        <button type="button" class="bb-dock-tab" data-dock="host-dsp">Optional Host PipeWire DSP</button>
+        <button type="button" class="bb-dock-tab active" data-dock="eq-studio">10-Band EQ Studio (6 Engines)</button>
+        <button type="button" class="bb-dock-tab" data-dock="key-remapper">Hardware Key Remapper</button>
+        <button type="button" class="bb-dock-tab adv-only" data-dock="mixer-16">16-Ch Vertical Mixer</button>
+        <button type="button" class="bb-dock-tab adv-only" data-dock="diagnostics">Diagnostics, Codecs &amp; HID</button>
+        <button type="button" class="bb-dock-tab adv-only" data-dock="host-dsp">Optional Host PipeWire DSP</button>
       </div>
 
-      <!-- DOCK 1: 6-ENGINE PARAMETRIC EQ STUDIO -->
+      <!-- DOCK 1: 6-ENGINE EQ STUDIO WITH 10 VERTICAL FADERS -->
       <div class="bb-dock-panel active" id="dock-eq-studio">
         <div class="bb-eq-studio-head">
-          <div class="bb-inline" id="hw-eq-selector"></div>
+          <div class="bb-inline" id="hw-eq-selector" style="flex-wrap:wrap;"></div>
           <div class="bb-inline">
             <label class="bb-check">
               <input type="checkbox" id="hw-eq-enable" />
@@ -246,15 +321,21 @@
         </div>
 
         <div class="bb-eq-studio-bar">
-          <div class="bb-pregain-inline">
-            <label for="hw-eq-pregain" class="bb-label">PRE-GAIN</label>
+          <div class="bb-pregain-inline" data-tip-title="Hardware EQ Pre-Gain" data-tip="Attenuates or boosts the signal before entering the 10 biquad EQ bands to prevent internal clipping when boosting frequencies.">
+            <div class="bb-field-head">
+              <label for="hw-eq-pregain" class="bb-label">PRE-GAIN</label>
+              <span class="bb-mono" id="val-hw-eq-pregain">0.00 dB</span>
+            </div>
             <input type="range" class="bb-slider" id="hw-eq-pregain" min="-18" max="12" step="0.5" value="0" />
-            <span class="bb-mono" id="val-hw-eq-pregain">0.00 dB</span>
           </div>
-          <canvas id="studio-eq-canvas" width="680" height="96" class="bb-studio-canvas"></canvas>
+          <canvas id="studio-eq-canvas" width="760" height="104" class="bb-studio-canvas"></canvas>
         </div>
 
-        <div class="bb-table-wrap">
+        <!-- 10 Vertical EQ Gain Faders -->
+        <div class="bb-eq-vfaders" id="hw-eq-vfaders"></div>
+
+        <!-- Fine Parametric Table (Advanced Mode) -->
+        <div class="bb-table-wrap adv-only" style="margin-top:14px;">
           <table class="bb-table">
             <thead>
               <tr>
@@ -271,13 +352,37 @@
         </div>
       </div>
 
-      <!-- DOCK 2: 16-CHANNEL INTERNAL HARDWARE MIXER & REC DRC -->
-      <div class="bb-dock-panel" id="dock-mixer-16">
-        <div class="bb-mixer-grid" id="hw-gain-grid"></div>
-        <div style="margin-top:16px;">
-          <div class="bb-subhead">USB Recording Bus 3-Band DRC (0x9A)</div>
-          <div id="rec-drc-host"></div>
+      <!-- DOCK: HARDWARE KEY REMAPPER (VISIBLE IN BOTH SIMPLE & ADVANCED) -->
+      <div class="bb-dock-panel" id="dock-key-remapper">
+        <div class="bb-eq-studio-head">
+          <div>
+            <strong>GS3 Physical Hardware Key Remapper (8 USB HID Keys)</strong>
+            <div class="bb-help">
+              Remaps each physical USB Consumer Control key via zero-latency <code>evdev</code> + <code>uinput</code>.
+              Unremapped keys pass straight through to Linux; remapped keys can trigger any BP1048B2 DSP effect, profile, or ALSA control.
+              (Buttons handled solely inside BP1048B2 firmware without sending USB HID codes won't appear here.)
+            </div>
+          </div>
+          <div class="bb-inline" style="flex-wrap:wrap;">
+            <label class="bb-check" data-tip-title="ALSA Wheel Capture Fallback" data-tip="Enable this only if your GS3 knob adjusts ALSA Playback Volume directly without sending USB HID KEY_VOLUMEUP / KEY_VOLUMEDOWN events. When enabled, volume-step deltas are redirected to the hovered metric and ALSA volume is held steady.">
+              <input type="checkbox" id="chk-alsa-wheel" />
+              <span>ALSA Wheel Capture</span>
+            </label>
+            <span class="bb-status-chip" id="km-last-key" data-tip-title="Last Pressed Physical Key" data-tip="Press any button on your GS3 DAC to identify and highlight its card below.">
+              <span class="bb-dot" id="km-dot"></span>
+              <span id="km-last-key-text">PRESS A KEY...</span>
+            </span>
+            <button type="button" class="bb-btn bb-btn-ghost bb-btn-sm" id="btn-km-reset">Reset All Defaults</button>
+            <button type="button" class="bb-toggle" id="btn-km-enable" aria-pressed="true">ON</button>
+          </div>
         </div>
+        <div class="bb-keymap-grid" id="km-grid"></div>
+      </div>
+
+      <!-- DOCK 2: 16-CHANNEL VERTICAL HARDWARE MIXER -->
+      <div class="bb-dock-panel" id="dock-mixer-16">
+        <div class="bb-subhead">On-Chip 16-Channel Internal Gain Matrix (0xA1–0xB0, Q4.12 Hardware dB)</div>
+        <div class="bb-vmixer-rack" id="hw-gain-grid"></div>
       </div>
 
       <!-- DOCK 3: DIAGNOSTICS, SAMPLE RATE, SILICON CODECS & HID -->
@@ -336,7 +441,7 @@
         <div class="bb-eq-studio-head">
           <div>
             <strong>Optional Host-Side PipeWire 32-bit Float DSP</strong>
-            <div class="bb-help">Kept bypassed by default so 100% of processing runs directly on the GS3 BP1048B2 silicon.</div>
+            <div class="bb-help">Bypassed by default so 100% of processing runs directly on the GS3 BP1048B2 silicon.</div>
           </div>
           <button type="button" class="bb-toggle" id="btn-dsp-toggle">BYPASS</button>
         </div>
@@ -384,6 +489,12 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <!-- SHARED FLOATING CARBON HOVER TOOLTIP -->
+  <div class="bb-tooltip" id="bb-tooltip" role="tooltip" aria-hidden="true">
+    <div class="bb-tooltip-title" id="bb-tooltip-title"></div>
+    <div class="bb-tooltip-body" id="bb-tooltip-body"></div>
   </div>
 
   <div class="bb-toast" id="toast" role="status" aria-live="polite"></div>

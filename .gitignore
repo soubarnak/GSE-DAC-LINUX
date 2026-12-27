@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 presets.json
 profiles/autoboot.json
+keymap.json

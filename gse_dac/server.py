@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from .audio_tools import AudioLevelMeter, TestToneGenerator
 from .dsp import PipeWireDSPEngine
 from .hardware import (
-    HIDButtonMonitor,
+    SystemOffloadMonitor,
     get_alsa_mixer_state,
     parse_stream0,
     probe_device,
@@ -27,7 +27,8 @@ from .hardware import (
     set_alsa_playback_volume,
     set_pipewire_sample_rate,
 )
-from .mvsilicon import MVSiliconHardwareDSP
+from .keymapper import HardwareKeyRemapper
+from .mvsilicon import LIMITER_PRESETS, MVSiliconHardwareDSP
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -41,17 +42,249 @@ class DashboardApp:
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
         self.device = probe_device()
         self.hw_dsp = MVSiliconHardwareDSP()
+        self.offload_monitor = SystemOffloadMonitor()
+        self._last_hw_state: dict[str, Any] = self.hw_dsp.get_full_state() if self.hw_dsp.available else {}
         self.dsp = PipeWireDSPEngine(
             presets_file=base_dir / "presets.json",
             target_sink=self.device.sink_name,
         )
         self.meter = AudioLevelMeter(target_node=self.device.sink_name)
         self.tones = TestToneGenerator(default_target=self.device.sink_name)
-        self.hid_monitor = HIDButtonMonitor()
+        self.keymapper = HardwareKeyRemapper(
+            keymap_file=base_dir / "keymap.json",
+            action_callback=self.execute_key_action,
+            knob_callback=self.step_hovered_metric,
+        )
+        self._knob_lock = threading.Lock()
+        self._knob_update_seq = 0
+        self._last_knob_update: dict[str, Any] | None = None
+        self._alsa_stop = threading.Event()
+        self._alsa_thread: threading.Thread | None = None
+        self._limiter_cycle_idx = 0
+        self._profile_cycle_idx = 0
 
         self.meter.start()
         if self.device.hid_input_readable:
-            self.hid_monitor.start(self.device.hid_input_path)
+            self.keymapper.start(self.device.hid_input_path)
+        self._alsa_thread = threading.Thread(target=self._alsa_wheel_loop, daemon=True)
+        self._alsa_thread.start()
+
+    def _publish_knob_update(self, update: dict[str, Any]) -> None:
+        with self._knob_lock:
+            self._knob_update_seq += 1
+            update["seq"] = self._knob_update_seq
+            self._last_knob_update = update
+
+    def _alsa_wheel_loop(self) -> None:
+        """Optional fallback: detect GS3 hardware wheel steps via ALSA playback volume changes."""
+        last_pct: int | None = None
+        while not self._alsa_stop.is_set():
+            enabled, capture, target = self.keymapper.get_hover_state()
+            if (
+                not enabled
+                or not capture
+                or not target
+                or target.get("kind") == "alsa_playback"
+                or self.device.card_index is None
+            ):
+                last_pct = None
+                time.sleep(0.18)
+                continue
+            mixer = get_alsa_mixer_state(self.device.card_index)
+            cur = int(mixer.get("playback_volume_pct", 0))
+            if last_pct is None:
+                last_pct = cur
+            elif cur != last_pct:
+                direction = 1 if cur > last_pct else -1
+                set_alsa_playback_volume(self.device.card_index, last_pct)
+                self.step_hovered_metric(target, direction)
+            time.sleep(0.08)
+
+    def step_hovered_metric(self, target: dict[str, Any], direction: int) -> dict[str, Any]:
+        """Adjust the currently hovered/pinned console metric by one granular step."""
+        kind = str(target.get("kind", ""))
+        key = str(target.get("key", ""))
+        delta_sign = 1 if int(direction) >= 0 else -1
+        step = float(target.get("step", 1) or 1)
+        min_v = float(target.get("min", 0))
+        max_v = float(target.get("max", 100))
+        cur_v = float(target.get("value", min_v))
+        new_v = max(min_v, min(max_v, cur_v + delta_sign * step))
+        # Snap to step precision
+        if step < 1:
+            decimals = 2 if step <= 0.05 else 1
+            new_v = round(round(new_v / step) * step, decimals)
+        else:
+            new_v = round(new_v)
+
+        res: dict[str, Any] = {"ok": False, "error": f"Unsupported target kind: {kind}"}
+        if kind == "hw_param":
+            cmd = int(target.get("cmd", 0))
+            pidx = int(target.get("param_index", 0))
+            res = self.hw_dsp.set_effect_param(cmd, pidx, new_v)
+            if res.get("ok"):
+                # Read exact hardware-quantized value if available
+                item = res.get("effect") or res.get("drc") or {}
+                for p in item.get("params", []):
+                    if p.get("index") == pidx:
+                        new_v = float(p.get("value", new_v))
+                        break
+        elif kind == "hw_gain":
+            cmd = int(target.get("cmd", 0xA1))
+            res = self.hw_dsp.set_gain(cmd, gain_db=new_v)
+            if res.get("ok") and res.get("gain"):
+                new_v = float(res["gain"].get("gain_db", new_v))
+        elif kind == "hw_eq_pregain":
+            cmd = int(target.get("cmd", 0x9B))
+            res = self.hw_dsp.set_eq(cmd, {"pregain_db": new_v})
+            if res.get("ok") and res.get("eq"):
+                new_v = float(res["eq"].get("pregain_db", new_v))
+        elif kind == "hw_eq_band":
+            cmd = int(target.get("cmd", 0x9B))
+            bidx = int(target.get("band_index", 0))
+            eq_hex = f"0x{cmd:X}"
+            st = self._last_hw_state or self.hw_dsp.get_full_state()
+            eq = (st.get("eqs") or {}).get(eq_hex)
+            if eq and isinstance(eq.get("bands"), list) and bidx < len(eq["bands"]):
+                band = dict(eq["bands"][bidx])
+                band["gain_db"] = new_v
+                band["enabled"] = True
+                res = self.hw_dsp.set_eq(cmd, {"bands": [band]})
+                if res.get("ok") and res.get("eq"):
+                    for b in res["eq"].get("bands", []):
+                        if b.get("index") == bidx:
+                            new_v = float(b.get("gain_db", new_v))
+                            break
+            else:
+                res = {"ok": False, "error": f"EQ band {eq_hex}[{bidx}] not found"}
+        elif kind == "alsa_mic":
+            card = self.device.card_index
+            if card is None:
+                return {"ok": False, "error": "GS3 DAC not connected"}
+            ok = set_alsa_mic_volume(card, int(round(new_v)))
+            mixer = get_alsa_mixer_state(card)
+            new_v = float(mixer.get("mic_volume_pct", new_v))
+            res = {"ok": ok, "mixer": mixer}
+
+        if res.get("ok"):
+            self.keymapper.update_hover_target_value(key, new_v)
+            if kind.startswith("hw_"):
+                self._refresh_hw_cache()
+            offload = self.get_offload_metrics(res.get("chip"))
+            res["offload"] = offload
+            res["key"] = key
+            res["value"] = new_v
+            self._publish_knob_update(
+                {
+                    "key": key,
+                    "kind": kind,
+                    "label": target.get("label", key),
+                    "value": new_v,
+                    "unit": target.get("unit", ""),
+                    "cmd": target.get("cmd"),
+                    "param_index": target.get("param_index"),
+                    "band_index": target.get("band_index"),
+                    "chip": res.get("chip"),
+                    "offload": offload,
+                    "ts": time.strftime("%H:%M:%S"),
+                }
+            )
+        return res
+
+    def execute_key_action(self, action_id: str) -> dict[str, Any]:
+        """Execute a remapped physical hardware key action on the BP1048B2 DSP or ALSA mixer."""
+        # ALSA controls
+        if action_id.startswith("alsa:"):
+            card = self.device.card_index
+            if card is None:
+                return {"ok": False, "error": "GS3 DAC not connected"}
+            mixer = get_alsa_mixer_state(card)
+            if action_id == "alsa:toggle_mic_mute":
+                set_alsa_mic_mute(card, not mixer["mic_muted"])
+            elif action_id == "alsa:toggle_playback_mute":
+                set_alsa_playback_mute(card, not mixer["playback_muted"])
+            elif action_id == "alsa:vol_up":
+                set_alsa_playback_volume(card, min(100, mixer["playback_volume_pct"] + 4))
+            elif action_id == "alsa:vol_down":
+                set_alsa_playback_volume(card, max(0, mixer["playback_volume_pct"] - 4))
+            return {"ok": True, "action": action_id, "mixer": get_alsa_mixer_state(card)}
+
+        # Profile actions
+        if action_id.startswith("dsp:profile:"):
+            fname = action_id.split("dsp:profile:", 1)[1]
+            return self.flash_hw_profile(filename=fname)
+
+        if action_id == "dsp:cycle_profile":
+            order = [
+                "custom_max_silicon_studio.json",
+                "custom_expanded_studio_master.json",
+                "custom_hall_reverb_vocal.json",
+                "custom_gaming_3d_fps.json",
+                "custom_audiophile_pure_flat.json",
+                "factory_backup.json",
+            ]
+            available = [f for f in order if (self.profiles_dir / f).is_file()]
+            if not available:
+                return {"ok": False, "error": "No profiles available"}
+            self._profile_cycle_idx = (self._profile_cycle_idx + 1) % len(available)
+            return self.flash_hw_profile(filename=available[self._profile_cycle_idx])
+
+        # Simple hardware DSP toggles
+        toggle_map = {
+            "dsp:toggle_echo": 0x89,
+            "dsp:toggle_3d": 0x92,
+            "dsp:toggle_vbass": 0x93,
+            "dsp:toggle_exciter": 0x96,
+            "dsp:toggle_mic_ns": 0x82,
+            "dsp:toggle_howling": 0x84,
+            "dsp:toggle_limiter": 0x98,
+            "dsp:toggle_vocal_cut": 0x8F,
+            "dsp:toggle_autotune": 0x86,
+            "dsp:toggle_voice_changer": 0x87,
+        }
+        if action_id in toggle_map:
+            cmd = toggle_map[action_id]
+            st = self.hw_dsp.get_full_state()
+            if not st.get("available"):
+                return {"ok": False, "error": st.get("error", "DSP unavailable")}
+            cur_on = False
+            for item in st.get("effects", []) + st.get("drcs", []):
+                if item["cmd"] == cmd:
+                    cur_on = bool(item["enabled"])
+                    break
+            res = self.hw_dsp.set_effect_param(cmd, 0, 0 if cur_on else 1)
+            res["hw_dsp"] = self.hw_dsp.get_full_state()
+            return res
+
+        if action_id == "dsp:toggle_music_eq":
+            st = self.hw_dsp.get_full_state()
+            cur = bool(st.get("eqs", {}).get("0x9B", {}).get("enabled", False))
+            res = self.hw_dsp.set_eq(0x9B, {"enabled": not cur})
+            res["hw_dsp"] = self.hw_dsp.get_full_state()
+            return res
+
+        if action_id == "dsp:toggle_reverb":
+            st = self.hw_dsp.get_full_state()
+            fx_map = {e["cmd"]: e["enabled"] for e in st.get("effects", [])}
+            seq = [None, 0x8A, 0x8B, 0x8C]
+            cur_idx = 0
+            for i, cid in enumerate(seq):
+                if cid is not None and fx_map.get(cid):
+                    cur_idx = i
+                    break
+            nxt = seq[(cur_idx + 1) % len(seq)]
+            for cid in (0x8A, 0x8B, 0x8C):
+                self.hw_dsp.set_effect_param(cid, 0, 1 if cid == nxt else 0)
+            return {"ok": True, "action": action_id, "hw_dsp": self.hw_dsp.get_full_state()}
+
+        if action_id == "dsp:cycle_limiter":
+            names = list(LIMITER_PRESETS.keys())
+            self._limiter_cycle_idx = (self._limiter_cycle_idx + 1) % len(names)
+            res = self.hw_dsp.apply_limiter_preset(0x98, names[self._limiter_cycle_idx])
+            res["hw_dsp"] = self.hw_dsp.get_full_state()
+            return res
+
+        return {"ok": False, "error": f"Unhandled action: {action_id}"}
 
     def _get_autoboot_name(self) -> str | None:
         ab = self.profiles_dir / "autoboot.json"
@@ -137,7 +370,9 @@ class DashboardApp:
 
         res = self.hw_dsp.flash_profile(profile_obj, dry_run=dry_run)
         if res.get("ok") and not dry_run:
-            res["hw_dsp"] = self.hw_dsp.get_full_state()
+            hw_state = self._refresh_hw_cache()
+            res["hw_dsp"] = hw_state
+            res["offload"] = self.get_offload_metrics()
             res["profiles_state"] = self.list_hw_profiles()
         return res
 
@@ -162,28 +397,45 @@ class DashboardApp:
         return {"ok": True, "autoboot": safe, "profiles_state": self.list_hw_profiles()}
 
     def shutdown(self) -> None:
+        self._alsa_stop.set()
         self.tones.stop()
         self.meter.stop()
-        self.hid_monitor.stop()
+        self.keymapper.stop()
         self.dsp.stop()
+
+    def _refresh_hw_cache(self, hw_state: dict[str, Any] | None = None) -> dict[str, Any]:
+        st = hw_state if hw_state is not None else self.hw_dsp.get_full_state()
+        if st.get("available"):
+            self._last_hw_state = st
+        return st
+
+    def get_offload_metrics(self, chip_override: dict[str, Any] | None = None) -> dict[str, Any]:
+        cached = self._last_hw_state
+        if chip_override and isinstance(cached, dict) and cached:
+            cached = dict(cached)
+            cached["chip"] = chip_override
+        return self.offload_monitor.compute_offload(cached, self.dsp.enabled)
 
     def get_full_state(self) -> dict[str, Any]:
         self.device = probe_device()
         stream = parse_stream0(self.device.card_index)
         mixer = get_alsa_mixer_state(self.device.card_index)
+        hw_state = self._refresh_hw_cache()
         return {
             "device": dataclasses.asdict(self.device),
             "stream": stream,
             "mixer": mixer,
-            "hw_dsp": self.hw_dsp.get_full_state(),
+            "hw_dsp": hw_state,
+            "offload": self.get_offload_metrics(),
             "hw_profiles": self.list_hw_profiles(),
+            "keymap": self.keymapper.get_state(),
             "dsp": self.dsp.get_state(),
             "levels": self.meter.get_levels(),
             "hid": {
-                "active": self.hid_monitor.active,
-                "device_path": self.hid_monitor.device_path,
-                "error": self.hid_monitor.error,
-                "events": self.hid_monitor.events[-15:],
+                "active": self.keymapper.active,
+                "device_path": self.keymapper.device_path,
+                "error": self.keymapper.error,
+                "events": self.keymapper.events[-15:],
             },
             "tone": {
                 "running": self.tones.running,
@@ -244,6 +496,9 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
             if path == "/api/hw-dsp/profiles":
                 self._send_json(app.list_hw_profiles())
                 return
+            if path == "/api/keymap":
+                self._send_json(app.keymapper.get_state())
+                return
             if path.startswith("/api/hw-dsp/profiles/download/"):
                 fname = Path(path.split("/api/hw-dsp/profiles/download/", 1)[1]).name
                 fp = app.profiles_dir / fname
@@ -268,6 +523,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
                 tick = 0
+                last_knob_seq = app._knob_update_seq
                 try:
                     while True:
                         payload: dict[str, Any] = {
@@ -276,13 +532,21 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                                 "running": app.tones.running,
                                 "mode": app.tones.current_mode,
                             },
-                            "hid_events": app.hid_monitor.events[-10:],
+                            "hid_events": app.keymapper.events[-10:],
+                            "last_key": app.keymapper.last_key,
                         }
+                        if app._knob_update_seq != last_knob_seq and app._last_knob_update:
+                            last_knob_seq = app._knob_update_seq
+                            payload["knob_update"] = app._last_knob_update
                         if tick % 12 == 0:
                             payload["stream"] = parse_stream0(app.device.card_index)
                             payload["mixer"] = get_alsa_mixer_state(app.device.card_index)
-                        if tick % 25 == 0 and app.hw_dsp.available:
-                            payload["hw_telemetry"] = app.hw_dsp.get_telemetry()
+                        if tick % 10 == 0 and app.hw_dsp.available:
+                            tel = app.hw_dsp.get_telemetry()
+                            payload["hw_telemetry"] = tel
+                            payload["offload"] = app.get_offload_metrics(
+                                tel.get("chip") if tel.get("available") else None
+                            )
                         msg = f"data: {json.dumps(payload)}\n\n".encode("utf-8")
                         self.wfile.write(msg)
                         self.wfile.flush()
@@ -301,12 +565,40 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 cmd = int(body.get("cmd", 0))
                 param_index = int(body.get("param_index", 0))
                 value = float(body.get("value", 0))
-                self._send_json(app.hw_dsp.set_effect_param(cmd, param_index, value))
+                res = app.hw_dsp.set_effect_param(cmd, param_index, value)
+                if res.get("ok"):
+                    app._refresh_hw_cache()
+                    res["offload"] = app.get_offload_metrics()
+                self._send_json(res)
+                return
+
+            if path == "/api/hw-dsp/limiter-preset":
+                cmd = int(body.get("cmd", 0x98))
+                name = str(body.get("name", ""))
+                res = app.hw_dsp.apply_limiter_preset(cmd, name)
+                if res.get("ok"):
+                    app._refresh_hw_cache()
+                    res["offload"] = app.get_offload_metrics()
+                self._send_json(res)
+                return
+
+            if path == "/api/hw-dsp/noise-preset":
+                cmd = int(body.get("cmd", 0x82))
+                name = str(body.get("name", ""))
+                res = app.hw_dsp.apply_noise_preset(cmd, name)
+                if res.get("ok"):
+                    app._refresh_hw_cache()
+                    res["offload"] = app.get_offload_metrics()
+                self._send_json(res)
                 return
 
             if path == "/api/hw-dsp/eq":
                 cmd = int(body.get("cmd", 0x9B))
-                self._send_json(app.hw_dsp.set_eq(cmd, body))
+                res = app.hw_dsp.set_eq(cmd, body)
+                if res.get("ok"):
+                    app._refresh_hw_cache()
+                    res["offload"] = app.get_offload_metrics()
+                self._send_json(res)
                 return
 
             if path == "/api/hw-dsp/gain":
@@ -348,6 +640,49 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(app.set_hw_autoboot(filename=filename))
                 return
 
+            if path == "/api/keymap":
+                enabled = body.get("enabled")
+                mappings = body.get("mappings")
+                km = app.keymapper.update(
+                    enabled=bool(enabled) if enabled is not None else None,
+                    mappings=mappings if isinstance(mappings, dict) else None,
+                )
+                self._send_json({"ok": True, "keymap": km})
+                return
+
+            if path == "/api/keymap/reset":
+                km = app.keymapper.reset_all()
+                self._send_json({"ok": True, "keymap": km})
+                return
+
+            if path == "/api/keymap/test":
+                action_id = str(body.get("action", "passthrough"))
+                self._send_json(app.keymapper.trigger_action(action_id))
+                return
+
+            if path == "/api/knob-focus":
+                kwargs: dict[str, Any] = {}
+                if "target" in body:
+                    kwargs["target"] = body.get("target")
+                if "enabled" in body:
+                    kwargs["enabled"] = bool(body.get("enabled"))
+                if "alsa_wheel" in body:
+                    kwargs["alsa_wheel"] = bool(body.get("alsa_wheel"))
+                km = app.keymapper.set_hover_focus(**kwargs)
+                self._send_json({"ok": True, "keymap": km})
+                return
+
+            if path == "/api/knob-focus/step":
+                delta = int(body.get("delta", body.get("direction", 1)))
+                target = body.get("target")
+                if not isinstance(target, dict):
+                    _, _, target = app.keymapper.get_hover_state()
+                if not isinstance(target, dict):
+                    self._send_json({"ok": False, "error": "No metric currently focused"}, 400)
+                    return
+                self._send_json(app.step_hovered_metric(target, delta))
+                return
+
             # --- ALSA HARDWARE MIXER ---
             if path == "/api/mixer":
                 card = app.device.card_index
@@ -377,6 +712,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 enabled = bool(body.get("enabled", True))
                 res = app.dsp.set_enabled(enabled)
                 res["dsp"] = app.dsp.get_state()
+                res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
 
