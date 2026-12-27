@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-bb-theme="g100" data-ui-mode="simple">
+<html lang="en" data-bb-theme="g100" data-ui-mode="simple" data-bus-view="all">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -53,62 +53,92 @@
       Install <code>99-gs3-dac.rules</code> and reload udev to control the BP1048B2 silicon directly.
     </div>
 
+    <!-- SIGNAL BUS LEGEND & VIEW FILTER BAR -->
+    <div class="bb-bus-bar" role="region" aria-label="Signal Bus Color Legend and Filter">
+      <div class="bb-bus-legend">
+        <span class="bb-bus-chip" data-bus="output">
+          <span class="bb-bus-dot"></span>
+          <span><strong>OUTPUT</strong> · USB Playback → Headphones / Speakers</span>
+        </span>
+        <span class="bb-bus-chip" data-bus="input">
+          <span class="bb-bus-dot"></span>
+          <span><strong>INPUT</strong> · 3.5 mm Mic → Reverb / Gate / USB Capture</span>
+        </span>
+      </div>
+      <div class="bb-bus-filter" id="bus-view-switch" role="group" aria-label="Filter console by bus">
+        <button type="button" class="bb-bus-filter-btn active" data-bus-view="all">All Buses</button>
+        <button type="button" class="bb-bus-filter-btn" data-bus-view="output" data-bus="output">Output Only</button>
+        <button type="button" class="bb-bus-filter-btn" data-bus-view="input" data-bus="input">Input Only</button>
+      </div>
+    </div>
+
     <!-- HERO STUDIO METERING & CONTROL DECK -->
     <section class="bb-hero-deck">
       <!-- 1. VERTICAL MASTER FADER BAY & STEREO VU TOWER -->
       <div class="bb-hero-card bb-master-bay">
-        <div class="bb-hero-eyebrow">MASTER CONSOLE · VERTICAL LEVELS</div>
+        <div class="bb-hero-eyebrow">MASTER CONSOLE · OUTPUT vs INPUT LEVELS</div>
         <div class="bb-fader-bay">
-          <!-- Output Volume Vertical Fader -->
-          <div class="bb-vfader-strip" data-tip-title="Hardware Output Volume" data-tip="Controls the GS3 USB Audio Class PCM playback hardware gain register (ALSA 0–999). Drag vertically for smooth level control.">
-            <span class="bb-mono bb-vfader-val" id="val-playback">--%</span>
-            <div class="bb-vfader-well">
-              <div class="bb-vfader-ticks" aria-hidden="true">
-                <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+          <!-- OUTPUT GROUP: Playback Fader + Stereo VU Tower -->
+          <div class="bb-bus-group" data-bus="output">
+            <div class="bb-bus-mini-head">OUTPUT</div>
+            <div class="bb-bus-group-body">
+              <!-- Output Volume Vertical Fader -->
+              <div class="bb-vfader-strip" data-tip-title="Hardware Output Volume (OUTPUT)" data-tip="Controls the GS3 USB Audio Class PCM playback hardware gain register (ALSA 0–999). Drag vertically for smooth level control.">
+                <span class="bb-mono bb-vfader-val" id="val-playback">--%</span>
+                <div class="bb-vfader-well">
+                  <div class="bb-vfader-ticks" aria-hidden="true">
+                    <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+                  </div>
+                  <input type="range" class="bb-vfader" id="vol-playback" min="0" max="100" value="72" aria-label="Output Volume" />
+                </div>
+                <span class="bb-vfader-lbl">OUT</span>
+                <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-playback">MUTE</button>
               </div>
-              <input type="range" class="bb-vfader" id="vol-playback" min="0" max="100" value="72" aria-label="Output Volume" />
+
+              <!-- Tall Vertical Stereo VU / Peak Meter Tower -->
+              <div class="bb-vu-tower" data-tip-title="Live Stereo Output Meter (dBFS)" data-tip="Real-time RMS and Peak hold metering sampled from the GS3 monitor stream. Click CLIP to reset a latched digital overload indicator.">
+                <div class="bb-vu-tower-top">
+                  <button type="button" class="bb-clip-led" id="clip-badge" title="Click to reset clip latch">CLIP</button>
+                </div>
+                <div class="bb-vu-tower-body">
+                  <div class="bb-vu-scale" aria-hidden="true">
+                    <span>0</span><span>-3</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span><span>-60</span>
+                  </div>
+                  <div class="bb-vu-col">
+                    <div class="bb-vu-bar-vert" id="vu-track-l">
+                      <div class="bb-vu-leds" id="vu-leds-l"></div>
+                      <div class="bb-vu-peak-vert" id="peak-l"></div>
+                    </div>
+                    <span class="bb-mono bb-vu-num" id="db-l">-60</span>
+                    <span class="bb-vfader-lbl">L</span>
+                  </div>
+                  <div class="bb-vu-col">
+                    <div class="bb-vu-bar-vert" id="vu-track-r">
+                      <div class="bb-vu-leds" id="vu-leds-r"></div>
+                      <div class="bb-vu-peak-vert" id="peak-r"></div>
+                    </div>
+                    <span class="bb-mono bb-vu-num" id="db-r">-60</span>
+                    <span class="bb-vfader-lbl">R</span>
+                  </div>
+                </div>
+              </div>
             </div>
-            <span class="bb-vfader-lbl">OUT</span>
-            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-playback">MUTE</button>
           </div>
 
-          <!-- Mic Input Gain Vertical Fader -->
-          <div class="bb-vfader-strip" data-tip-title="Hardware Mic Input Gain" data-tip="Controls the GS3 stereo microphone ADC hardware gain register (ALSA 0–3996, up to +15.6 dB).">
-            <span class="bb-mono bb-vfader-val" id="val-mic">--%</span>
-            <div class="bb-vfader-well">
-              <div class="bb-vfader-ticks" aria-hidden="true">
-                <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
-              </div>
-              <input type="range" class="bb-vfader" id="vol-mic" min="0" max="100" value="100" aria-label="Mic Input Gain" />
-            </div>
-            <span class="bb-vfader-lbl">MIC</span>
-            <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-mic">MUTE</button>
-          </div>
-
-          <!-- Tall Vertical Stereo VU / Peak Meter Tower -->
-          <div class="bb-vu-tower" data-tip-title="Live Stereo Output Meter (dBFS)" data-tip="Real-time RMS and Peak hold metering sampled from the GS3 monitor stream. Click CLIP to reset a latched digital overload indicator.">
-            <div class="bb-vu-tower-top">
-              <button type="button" class="bb-clip-led" id="clip-badge" title="Click to reset clip latch">CLIP</button>
-            </div>
-            <div class="bb-vu-tower-body">
-              <div class="bb-vu-scale" aria-hidden="true">
-                <span>0</span><span>-3</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span><span>-60</span>
-              </div>
-              <div class="bb-vu-col">
-                <div class="bb-vu-bar-vert" id="vu-track-l">
-                  <div class="bb-vu-leds" id="vu-leds-l"></div>
-                  <div class="bb-vu-peak-vert" id="peak-l"></div>
+          <!-- INPUT GROUP: Mic Input Gain Fader -->
+          <div class="bb-bus-group" data-bus="input">
+            <div class="bb-bus-mini-head">INPUT</div>
+            <div class="bb-bus-group-body bb-bus-group-single">
+              <div class="bb-vfader-strip" data-tip-title="Hardware Mic Input Gain (INPUT)" data-tip="Controls the GS3 stereo microphone ADC hardware gain register (ALSA 0–3996, up to +15.6 dB).">
+                <span class="bb-mono bb-vfader-val" id="val-mic">--%</span>
+                <div class="bb-vfader-well">
+                  <div class="bb-vfader-ticks" aria-hidden="true">
+                    <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+                  </div>
+                  <input type="range" class="bb-vfader" id="vol-mic" min="0" max="100" value="100" aria-label="Mic Input Gain" />
                 </div>
-                <span class="bb-mono bb-vu-num" id="db-l">-60</span>
-                <span class="bb-vfader-lbl">L</span>
-              </div>
-              <div class="bb-vu-col">
-                <div class="bb-vu-bar-vert" id="vu-track-r">
-                  <div class="bb-vu-leds" id="vu-leds-r"></div>
-                  <div class="bb-vu-peak-vert" id="peak-r"></div>
-                </div>
-                <span class="bb-mono bb-vu-num" id="db-r">-60</span>
-                <span class="bb-vfader-lbl">R</span>
+                <span class="bb-vfader-lbl">MIC</span>
+                <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-mute-mic">MUTE</button>
               </div>
             </div>
           </div>
@@ -156,14 +186,22 @@
         </div>
       </div>
 
-      <!-- 3. HARDWARE PROFILE & BRICK-PROOF BACKUP DECK -->
+      <!-- 3. LIVE DIRECT CONTROL & AUTO-SAVE DECK -->
       <div class="bb-hero-card bb-profile-deck">
-        <div class="bb-hero-eyebrow">HARDWARE PROFILES · AUTO-BOOT</div>
+        <div class="bb-hero-eyebrow">LIVE DIRECT CONTROL · AUTO-SAVED</div>
+        <div class="bb-live-persist-row">
+          <span class="bb-mono bb-live-persist-pill" id="live-persist-status">AUTO-SAVE ON</span>
+          <div class="bb-inline">
+            <button type="button" class="bb-toggle on" id="btn-auto-persist" aria-pressed="true" data-tip-title="Auto-Save Live Tweaks" data-tip="Automatically snapshots every individual knob, EQ, limiter, and toggle change to profiles/live_session.json and sets it as your USB auto-boot state — no manual profile flashing needed.">AUTO</button>
+            <button type="button" class="bb-btn bb-btn-secondary bb-btn-xs" id="btn-save-live-now">Save Now</button>
+          </div>
+        </div>
+        <div class="bb-help" style="font-size:11px; margin-bottom:2px;">Optional starting templates (or tweak any control directly below):</div>
         <div class="bb-profile-pills" id="quick-profile-pills"></div>
         <div class="bb-deck-actions">
           <button type="button" class="bb-btn bb-btn-secondary bb-btn-xs" id="btn-quick-backup" data-tip-title="Backup Live Chip State" data-tip="Reads all 48 DSP SRAM slots (0x81–0xB0) into a SHA-256 verified JSON backup inside profiles/.">Backup Live</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-hw-restore-factory" data-tip-title="Restore Factory Stock" data-tip="Flashes profiles/factory_backup.json back to the BP1048B2 chip and verifies all 48 slots.">Restore Factory</button>
-          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-toggle-profile-mgr">Manager ▾</button>
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" id="btn-toggle-profile-mgr">Backups ▾</button>
         </div>
       </div>
     </section>
@@ -190,40 +228,30 @@
       <div class="bb-profile-table" id="hw-profile-list"></div>
     </section>
 
-    <!-- DEDICATED HARDWARE ANTI-CLIP LIMITER STRIP -->
-    <section class="bb-limiter-strip" id="limiter-strip">
-      <div class="bb-limiter-top">
-        <div class="bb-inline" style="flex-wrap:wrap;">
-          <div>
-            <span class="bb-eyebrow">ANTI-CLIP PROTECTION · 0% HOST CPU</span>
-            <h2 class="bb-limiter-title">Hardware Limiter &amp; Dynamics</h2>
-          </div>
-          <div class="bb-seg-group adv-only" id="limiter-target-tabs">
-            <button type="button" class="bb-seg-btn active" data-drc="0x98">Music (0x98)</button>
-            <button type="button" class="bb-seg-btn" data-drc="0x99">Mic (0x99)</button>
-            <button type="button" class="bb-seg-btn" data-drc="0x9A">Rec (0x9A)</button>
-          </div>
-        </div>
-        <div class="bb-inline" style="flex-wrap:wrap;">
-          <div class="bb-limiter-presets" id="limiter-preset-bar"></div>
-          <button type="button" class="bb-toggle" id="btn-limiter-toggle" aria-pressed="false">OFF</button>
-        </div>
-      </div>
-
-      <div class="bb-limiter-knobs" id="limiter-knobs-host"></div>
-      <div class="bb-limiter-adv adv-only" id="limiter-adv-host"></div>
-    </section>
-
-    <!-- 2-COLUMN TACTILE ROTARY KNOB SURFACES -->
+    <!-- 2-COLUMN SEPARATED & COLOR-CODED SIGNAL PATH SURFACES -->
     <main class="bb-control-grid">
-      <!-- LEFT SURFACE: MUSIC OUTPUT DSP -->
-      <section class="bb-panel">
+      <!-- LEFT SURFACE: OUTPUT BUS (CYAN) -->
+      <section class="bb-panel bb-zone-output" data-bus="output">
         <div class="bb-panel-head">
           <div>
-            <span class="bb-eyebrow">PLAYBACK PATH · ON-CHIP SILICON</span>
-            <h2>Music Output Surface</h2>
+            <span class="bb-eyebrow">OUTPUT BUS · PLAYBACK (USB → DAC)</span>
+            <h2>Output Surface (Playback)</h2>
           </div>
-          <span class="bb-tag-red">0% HOST CPU</span>
+          <span class="bb-bus-tag">OUTPUT · 0% HOST CPU</span>
+        </div>
+
+        <!-- Dedicated Output Anti-Clip Limiter (0x98) -->
+        <div class="bb-module bb-limiter-card" id="out-limiter-card">
+          <div class="bb-module-top">
+            <div class="bb-module-title" data-tip-title="Output Anti-Clip Limiter (0x98)" data-tip="Hardware dynamics limiter on the USB Music playback bus protecting the 16-bit DAC from digital clipping.">
+              <span>Output Anti-Clip Limiter</span>
+              <span class="bb-mono bb-muted">0x98</span>
+            </div>
+            <button type="button" class="bb-toggle" id="btn-out-limiter-toggle" aria-pressed="false">OFF</button>
+          </div>
+          <div class="bb-limiter-presets" id="out-limiter-preset-bar" style="margin-top:8px;"></div>
+          <div class="bb-limiter-knobs" id="out-limiter-knobs" style="margin-top:10px;"></div>
+          <div class="bb-limiter-adv adv-only" id="out-limiter-adv"></div>
         </div>
 
         <!-- Live Music EQ Summary Card -->
@@ -246,19 +274,39 @@
 
         <!-- Advanced-only Extra Music FX -->
         <div class="adv-only" style="margin-top:14px;">
-          <div class="bb-subhead">Extended Music Processors (Chorus, Vocal Cut, Delay, Phase, Pitch)</div>
+          <div class="bb-subhead">Extended Output Processors (Chorus, Vocal Cut, Delay, Phase, Pitch)</div>
           <div class="bb-module-stack" id="music-extra-fx"></div>
         </div>
       </section>
 
-      <!-- RIGHT SURFACE: MIC, NOISE CANCELLATION & REVERB -->
-      <section class="bb-panel">
+      <!-- RIGHT SURFACE: INPUT BUS (AMBER) -->
+      <section class="bb-panel bb-zone-input" data-bus="input">
         <div class="bb-panel-head">
           <div>
-            <span class="bb-eyebrow">CAPTURE &amp; MONITOR PATH · ON-CHIP SILICON</span>
-            <h2>Mic, Noise Cancellation &amp; Reverb</h2>
+            <span class="bb-eyebrow">INPUT BUS · MICROPHONE &amp; CAPTURE</span>
+            <h2>Input Surface (Mic &amp; Reverb)</h2>
           </div>
-          <span class="bb-tag-red">REAL-TIME</span>
+          <span class="bb-bus-tag">INPUT · REAL-TIME</span>
+        </div>
+
+        <!-- Dedicated Input Vocal Limiter / DRC (0x99 Mic / 0x9A Rec) -->
+        <div class="bb-module bb-limiter-card" id="in-limiter-card">
+          <div class="bb-module-top" style="flex-wrap:wrap; gap:8px;">
+            <div class="bb-module-title" data-tip-title="Input Vocal Limiter / DRC" data-tip="Hardware dynamics processor for the 3.5 mm Microphone (0x99) and USB Recording Capture (0x9A) buses.">
+              <span>Input Vocal Limiter / DRC</span>
+              <span class="bb-mono bb-muted" id="in-limiter-hex">0x99</span>
+            </div>
+            <div class="bb-inline">
+              <div class="bb-seg-group adv-only" id="in-limiter-target-tabs">
+                <button type="button" class="bb-seg-btn active" data-drc="0x99">Mic (0x99)</button>
+                <button type="button" class="bb-seg-btn" data-drc="0x9A">Rec (0x9A)</button>
+              </div>
+              <button type="button" class="bb-toggle" id="btn-in-limiter-toggle" aria-pressed="false">OFF</button>
+            </div>
+          </div>
+          <div class="bb-limiter-presets" id="in-limiter-preset-bar" style="margin-top:8px;"></div>
+          <div class="bb-limiter-knobs" id="in-limiter-knobs" style="margin-top:10px;"></div>
+          <div class="bb-limiter-adv adv-only" id="in-limiter-adv"></div>
         </div>
 
         <!-- Noise Cancellation with Quick Presets -->
@@ -288,12 +336,13 @@
           <div id="mic-echo-host" style="margin-top:10px;"></div>
         </div>
 
-        <!-- Quick Mic EQ Links -->
+        <!-- Quick Input EQ Links -->
         <div class="bb-quick-links" style="margin-top:10px;">
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9F">Mic Out EQ</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9E">Reverb EQ (Abbey Rd)</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9C">Mic Bypass EQ</button>
           <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0x9D">Mic Echo EQ</button>
+          <button type="button" class="bb-btn bb-btn-ghost bb-btn-xs" data-jump-eq="0xA0">Rec Out EQ</button>
         </div>
 
         <!-- Advanced-only Voice & Pitch FX -->
@@ -315,7 +364,7 @@
       </div>
 
       <!-- DOCK 1: 6-ENGINE EQ STUDIO WITH 10 VERTICAL FADERS -->
-      <div class="bb-dock-panel active" id="dock-eq-studio">
+      <div class="bb-dock-panel active" id="dock-eq-studio" data-bus="output">
         <div class="bb-eq-studio-head">
           <div class="bb-inline" id="hw-eq-selector" style="flex-wrap:wrap;"></div>
           <div class="bb-inline">
@@ -386,10 +435,22 @@
         <div class="bb-keymap-grid" id="km-grid"></div>
       </div>
 
-      <!-- DOCK 2: 16-CHANNEL VERTICAL HARDWARE MIXER -->
+      <!-- DOCK 2: 16-CHANNEL VERTICAL HARDWARE MIXER (SEPARATED BY BUS) -->
       <div class="bb-dock-panel" id="dock-mixer-16">
-        <div class="bb-subhead">On-Chip 16-Channel Internal Gain Matrix (0xA1–0xB0, Q4.12 Hardware dB)</div>
-        <div class="bb-vmixer-rack" id="hw-gain-grid"></div>
+        <div class="bb-vmixer-group" data-bus="output">
+          <div class="bb-subhead bb-vmixer-head">
+            <span><span class="bb-bus-dot"></span> OUTPUT &amp; PLAYBACK BUSES (0xA1, 0xAB–0xB0)</span>
+            <span class="bb-mono bb-muted">Q4.12 Hardware dB</span>
+          </div>
+          <div class="bb-vmixer-rack" id="hw-gain-grid-output"></div>
+        </div>
+        <div class="bb-vmixer-group" data-bus="input" style="margin-top:12px;">
+          <div class="bb-subhead bb-vmixer-head">
+            <span><span class="bb-bus-dot"></span> INPUT, MIC &amp; USB CAPTURE BUSES (0xA2–0xAA)</span>
+            <span class="bb-mono bb-muted">Q4.12 Hardware dB</span>
+          </div>
+          <div class="bb-vmixer-rack" id="hw-gain-grid-input"></div>
+        </div>
       </div>
 
       <!-- DOCK 3: DIAGNOSTICS, SAMPLE RATE, SILICON CODECS & HID -->

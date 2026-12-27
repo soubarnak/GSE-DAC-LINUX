@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import mimetypes
+import os
 import signal
 import threading
 import time
@@ -60,6 +61,12 @@ class DashboardApp:
         self._last_knob_update: dict[str, Any] | None = None
         self._alsa_stop = threading.Event()
         self._alsa_thread: threading.Thread | None = None
+        self.auto_persist: bool = True
+        self._persist_lock = threading.Lock()
+        self._persist_timer: threading.Timer | None = None
+        self._persist_state: str = "idle"
+        self._last_saved_at: str = ""
+        self._persist_seq: int = 0
         self._limiter_cycle_idx = 0
         self._profile_cycle_idx = 0
 
@@ -170,6 +177,7 @@ class DashboardApp:
             self.keymapper.update_hover_target_value(key, new_v)
             if kind.startswith("hw_"):
                 self._refresh_hw_cache()
+                self.schedule_live_persist()
             offload = self.get_offload_metrics(res.get("chip"))
             res["offload"] = offload
             res["key"] = key
@@ -398,7 +406,67 @@ class DashboardApp:
         ab.write_text(json.dumps({"profile": safe}, indent=2) + "\n")
         return {"ok": True, "autoboot": safe, "profiles_state": self.list_hw_profiles()}
 
+    def get_live_persist_state(self) -> dict[str, Any]:
+        with self._persist_lock:
+            return {
+                "enabled": self.auto_persist,
+                "state": self._persist_state,
+                "last_saved_at": self._last_saved_at,
+                "autoboot": self._get_autoboot_name(),
+                "seq": self._persist_seq,
+            }
+
+    def schedule_live_persist(self) -> None:
+        if not self.auto_persist or not self.hw_dsp.available:
+            return
+        with self._persist_lock:
+            if self._persist_timer is not None:
+                self._persist_timer.cancel()
+            self._persist_state = "pending"
+            self._persist_seq += 1
+            self._persist_timer = threading.Timer(2.0, self._persist_live_session)
+            self._persist_timer.daemon = True
+            self._persist_timer.start()
+
+    def _persist_live_session(self) -> dict[str, Any]:
+        with self._persist_lock:
+            self._persist_state = "saving"
+            self._persist_seq += 1
+        res = self.hw_dsp.dump_profile(name="live_session", notes="Auto-saved live console state")
+        if res.get("ok"):
+            try:
+                self.profiles_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = self.profiles_dir / "live_session.json.tmp"
+                out_path = self.profiles_dir / "live_session.json"
+                tmp_path.write_text(json.dumps(res["profile"], indent=2) + "\n")
+                os.replace(tmp_path, out_path)
+                ab_tmp = self.profiles_dir / "autoboot.json.tmp"
+                ab_path = self.profiles_dir / "autoboot.json"
+                ab_tmp.write_text(json.dumps({"profile": "live_session.json"}, indent=2) + "\n")
+                os.replace(ab_tmp, ab_path)
+                with self._persist_lock:
+                    self._last_saved_at = time.strftime("%H:%M:%S")
+                    self._persist_state = "saved"
+                    self._persist_seq += 1
+            except Exception:
+                with self._persist_lock:
+                    self._persist_state = "error"
+                    self._persist_seq += 1
+        else:
+            with self._persist_lock:
+                self._persist_state = "error"
+                self._persist_seq += 1
+        return {
+            "ok": bool(res.get("ok")),
+            "live_persist": self.get_live_persist_state(),
+            "profiles_state": self.list_hw_profiles(),
+        }
+
     def shutdown(self) -> None:
+        with self._persist_lock:
+            if self._persist_timer is not None:
+                self._persist_timer.cancel()
+                self._persist_timer = None
         self._alsa_stop.set()
         self.tones.stop()
         self.meter.stop()
@@ -430,6 +498,7 @@ class DashboardApp:
             "hw_dsp": hw_state,
             "offload": self.get_offload_metrics(),
             "hw_profiles": self.list_hw_profiles(),
+            "live_persist": self.get_live_persist_state(),
             "keymap": self.keymapper.get_state(),
             "dsp": self.dsp.get_state(),
             "levels": self.meter.get_levels(),
@@ -526,6 +595,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
                 tick = 0
                 last_knob_seq = app._knob_update_seq
+                last_persist_seq = app._persist_seq
                 try:
                     while True:
                         payload: dict[str, Any] = {
@@ -540,6 +610,9 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                         if app._knob_update_seq != last_knob_seq and app._last_knob_update:
                             last_knob_seq = app._knob_update_seq
                             payload["knob_update"] = app._last_knob_update
+                        if app._persist_seq != last_persist_seq:
+                            last_persist_seq = app._persist_seq
+                            payload["live_persist"] = app.get_live_persist_state()
                         if tick % 12 == 0:
                             payload["stream"] = parse_stream0(app.device.card_index)
                             payload["mixer"] = get_alsa_mixer_state(app.device.card_index)
@@ -570,6 +643,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 res = app.hw_dsp.set_effect_param(cmd, param_index, value)
                 if res.get("ok"):
                     app._refresh_hw_cache()
+                    app.schedule_live_persist()
                     res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
@@ -577,6 +651,8 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
             if path == "/api/hw-dsp/reverb-mode":
                 mode = str(body.get("mode", "off"))
                 res = app.hw_dsp.set_reverb_mode(mode)
+                if res.get("ok"):
+                    app.schedule_live_persist()
                 res["hw_dsp"] = app._refresh_hw_cache()
                 res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
@@ -588,6 +664,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 res = app.hw_dsp.apply_limiter_preset(cmd, name)
                 if res.get("ok"):
                     app._refresh_hw_cache()
+                    app.schedule_live_persist()
                     res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
@@ -598,6 +675,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 res = app.hw_dsp.apply_noise_preset(cmd, name)
                 if res.get("ok"):
                     app._refresh_hw_cache()
+                    app.schedule_live_persist()
                     res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
@@ -607,6 +685,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 res = app.hw_dsp.set_eq(cmd, body)
                 if res.get("ok"):
                     app._refresh_hw_cache()
+                    app.schedule_live_persist()
                     res["offload"] = app.get_offload_metrics()
                 self._send_json(res)
                 return
@@ -615,13 +694,25 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 cmd = int(body.get("cmd", 0xA1))
                 gain_db = body.get("gain_db")
                 muted = body.get("muted")
-                self._send_json(
-                    app.hw_dsp.set_gain(
-                        cmd,
-                        gain_db=float(gain_db) if gain_db is not None else None,
-                        muted=bool(muted) if muted is not None else None,
-                    )
+                res = app.hw_dsp.set_gain(
+                    cmd,
+                    gain_db=float(gain_db) if gain_db is not None else None,
+                    muted=bool(muted) if muted is not None else None,
                 )
+                if res.get("ok"):
+                    app.schedule_live_persist()
+                self._send_json(res)
+                return
+
+            if path == "/api/hw-dsp/auto-persist":
+                if "enabled" in body:
+                    with app._persist_lock:
+                        app.auto_persist = bool(body["enabled"])
+                        app._persist_seq += 1
+                if body.get("save_now"):
+                    self._send_json(app._persist_live_session())
+                    return
+                self._send_json({"ok": True, "live_persist": app.get_live_persist_state()})
                 return
 
             if path == "/api/hw-dsp/preset":

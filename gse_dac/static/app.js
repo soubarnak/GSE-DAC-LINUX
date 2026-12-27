@@ -7,7 +7,7 @@ const state = {
   hw: null,
   profiles: null,
   selectedEqHex: "0x9B",
-  selectedLimiterCmd: 0x98,
+  selectedInputLimiterCmd: 0x99,
   activeReverb: "off",
   keymap: null,
   lastKeyTs: "",
@@ -22,11 +22,20 @@ const state = {
   pinnedMetric: null,
 };
 
+const OUTPUT_FX_CMDS = new Set([0x81, 0x8E, 0x8F, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98]);
+const OUTPUT_GAIN_CMDS = [0xA1, 0xAF, 0xAD, 0xAE, 0xB0, 0xAB, 0xAC];
+const INPUT_GAIN_CMDS = [0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA];
+
+function busForCmd(cmd) {
+  return OUTPUT_FX_CMDS.has(cmd) ? "output" : "input";
+}
+
 const liveControlRegistry = new Map();
 let focusLeaveTimer = null;
 
 const paramTimers = {};
 let dspTimer = null;
+let hwEqTimer = null;
 
 /* ==================== RICH HOVER DESCRIPTIONS ==================== */
 
@@ -275,6 +284,16 @@ function applyUiMode(mode) {
   }
 }
 
+function applyBusView(view) {
+  const v = view === "output" || view === "input" ? view : "all";
+  document.documentElement.setAttribute("data-bus-view", v);
+  localStorage.setItem("bb_gs3_bus_view", v);
+  document.querySelectorAll("#bus-view-switch .bb-bus-filter-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.busView === v);
+  });
+  drawHardwareEqCurves();
+}
+
 /* ==================== VERTICAL LED VU & 24-SEG DSP METERS ==================== */
 
 const VU_SEG_COUNT = 20;
@@ -427,6 +446,7 @@ function updateKnobFocusUI() {
   if (!pill || !txt || !unpin) return;
   pill.classList.toggle("active", Boolean(state.hoverKnobEnabled && active));
   pill.classList.toggle("pinned", Boolean(state.pinnedMetric));
+  pill.dataset.bus = state.hoverKnobEnabled && active && active.bus ? active.bus : "";
   unpin.style.display = state.pinnedMetric ? "inline-block" : "none";
   if (!state.hoverKnobEnabled || !active) {
     txt.textContent = "KNOB → System Vol";
@@ -543,7 +563,7 @@ function createKnob({ label, value, min, max, step = 1, unit = "", scale = 1, de
 
   const activeArc = document.createElementNS(SVG_NS, "path");
   activeArc.setAttribute("fill", "none");
-  activeArc.setAttribute("stroke", "var(--bb-border-interactive)");
+  activeArc.setAttribute("stroke", "var(--bb-bus-accent, var(--bb-border-interactive))");
   activeArc.setAttribute("stroke-width", "4");
   activeArc.setAttribute("stroke-linecap", "round");
 
@@ -704,7 +724,7 @@ function evalEqDbAtFreq(eq, freq) {
   return Math.max(-15, Math.min(15, total));
 }
 
-function drawEqCanvas(canvasId, eq) {
+function drawEqCanvas(canvasId, eq, bus = "output") {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -734,25 +754,33 @@ function drawEqCanvas(canvasId, eq) {
     const f = 20 * Math.pow(1000, i / N);
     pts.push({ x: (i / N) * W, y: H / 2 - (evalEqDbAtFreq(eq, f) / 16) * (H / 2) });
   }
+  const strokeColor = bus === "input"
+    ? (isLight ? "#ba4e00" : "#ff832b")
+    : (isLight ? "#00539a" : "#33b1ff");
+  const fillColor = bus === "input"
+    ? (isLight ? "rgba(212, 91, 0, 0.18)" : "rgba(255, 131, 43, 0.22)")
+    : (isLight ? "rgba(15, 98, 254, 0.16)" : "rgba(51, 177, 255, 0.20)");
+
   ctx.beginPath();
   ctx.moveTo(0, H / 2);
   pts.forEach((p) => ctx.lineTo(p.x, p.y));
   ctx.lineTo(W, H / 2);
   ctx.closePath();
-  ctx.fillStyle = eq && eq.enabled ? "rgba(219, 26, 28, 0.22)" : "rgba(141, 141, 141, 0.12)";
+  ctx.fillStyle = eq && eq.enabled ? fillColor : "rgba(141, 141, 141, 0.12)";
   ctx.fill();
 
   ctx.beginPath();
   pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-  ctx.strokeStyle = eq && eq.enabled ? (isLight ? "#db1a1c" : "#ff3031") : "#8d8d8d";
+  ctx.strokeStyle = eq && eq.enabled ? strokeColor : "#8d8d8d";
   ctx.lineWidth = 2;
   ctx.stroke();
 }
 
 function drawHardwareEqCurves() {
   if (!state.hw || !state.hw.eqs) return;
-  drawEqCanvas("mini-eq-canvas", state.hw.eqs["0x9B"]);
-  drawEqCanvas("studio-eq-canvas", state.hw.eqs[state.selectedEqHex]);
+  drawEqCanvas("mini-eq-canvas", state.hw.eqs["0x9B"], "output");
+  const studioBus = state.selectedEqHex === "0x9B" ? "output" : "input";
+  drawEqCanvas("studio-eq-canvas", state.hw.eqs[state.selectedEqHex], studioBus);
 }
 
 /* ==================== HARDWARE PROFILES & AUTO-BOOT ==================== */
@@ -775,6 +803,7 @@ function renderHardwareProfiles(pState) {
   quickBar.innerHTML = "";
   const quickList = order.map((fn) => byName[fn]).filter(Boolean);
   items.forEach((p) => {
+    if (p.filename === "live_session.json") return;
     if (!order.includes(p.filename) && quickList.length < 8) quickList.push(p);
   });
 
@@ -799,6 +828,7 @@ function renderHardwareProfiles(pState) {
       <div class="bb-inline" style="flex-wrap:wrap;">
         <strong>${p.filename}</strong>
         <span class="bb-mono bb-muted">${p.slot_count} slots · ${p.sha256}</span>
+        ${p.filename === "live_session.json" ? '<span class="bb-tag-red">LIVE SESSION</span>' : ""}
         ${p.is_factory ? '<span class="bb-tag-red">FACTORY</span>' : ""}
         ${p.is_autoboot ? '<span class="bb-tag-red">AUTO-BOOT</span>' : ""}
       </div>
@@ -820,6 +850,38 @@ function renderHardwareProfiles(pState) {
   });
 }
 
+function updateLivePersistUI(lp) {
+  if (!lp) return;
+  const pill = document.getElementById("live-persist-status");
+  const btn = document.getElementById("btn-auto-persist");
+  if (btn) {
+    btn.classList.toggle("on", Boolean(lp.enabled));
+    btn.setAttribute("aria-pressed", String(Boolean(lp.enabled)));
+    btn.textContent = lp.enabled ? "AUTO" : "OFF";
+  }
+  if (!pill) return;
+  pill.className = "bb-mono bb-live-persist-pill";
+  if (!lp.enabled) {
+    pill.textContent = "AUTO-SAVE OFF";
+  } else if (lp.state === "pending" || lp.state === "saving") {
+    pill.classList.add("saving");
+    pill.textContent = lp.state === "pending" ? "PENDING SAVE..." : "SAVING TO DISK...";
+  } else if (lp.state === "saved") {
+    pill.classList.add("saved");
+    pill.textContent = `SAVED ${lp.last_saved_at} (AUTO-BOOT)`;
+  } else if (lp.state === "error") {
+    pill.classList.add("error");
+    pill.textContent = "AUTO-SAVE ERROR";
+  } else {
+    pill.textContent = "AUTO-SAVE ON · READY";
+  }
+}
+
+function scheduleHardwareEqApply() {
+  clearTimeout(hwEqTimer);
+  hwEqTimer = setTimeout(() => applyCurrentHardwareEq(true), 90);
+}
+
 async function flashProfileFile(filename, displayLabel) {
   showToast(`Flashing ${displayLabel} to BP1048B2...`);
   const res = await apiPost("/api/hw-dsp/flash", { filename });
@@ -833,121 +895,149 @@ async function flashProfileFile(filename, displayLabel) {
   }
 }
 
-/* ==================== HARDWARE ANTI-CLIP LIMITER STRIP ==================== */
+/* ==================== SPLIT OUTPUT & INPUT LIMITER CARDS ==================== */
 
-function renderLimiterStrip() {
-  if (!state.hw || !state.hw.drcs) return;
-  const drc = state.hw.drcs.find((d) => d.cmd === state.selectedLimiterCmd) || state.hw.drcs[0];
+function renderLimiterCard(drc, { toggleId, presetBarId, knobsHostId, advHostId, bus }) {
   if (!drc) return;
+  const tBtn = document.getElementById(toggleId);
+  if (tBtn) {
+    tBtn.classList.toggle("on", Boolean(drc.enabled));
+    tBtn.setAttribute("aria-pressed", String(Boolean(drc.enabled)));
+    tBtn.textContent = drc.enabled ? "ON" : "OFF";
+  }
 
-  document.querySelectorAll("#limiter-target-tabs .bb-seg-btn").forEach((b) => {
-    b.classList.toggle("active", parseInt(b.dataset.drc, 16) === drc.cmd);
-  });
-
-  const tBtn = document.getElementById("btn-limiter-toggle");
-  tBtn.classList.toggle("on", Boolean(drc.enabled));
-  tBtn.setAttribute("aria-pressed", String(Boolean(drc.enabled)));
-  tBtn.textContent = drc.enabled ? "ON" : "OFF";
-
-  // Preset buttons
-  const pBar = document.getElementById("limiter-preset-bar");
-  pBar.innerHTML = "";
-  const presets = state.hw.limiter_presets || {};
-  Object.entries(presets).forEach(([name, desc]) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "bb-pill-btn";
-    btn.textContent = name.replace(" (Bypass)", "").replace(" (3-Band)", "");
-    btn.dataset.tipTitle = `Limiter Preset: ${name}`;
-    btn.dataset.tip = desc;
-    btn.addEventListener("click", async () => {
-      const res = await apiPost("/api/hw-dsp/limiter-preset", { cmd: drc.cmd, name });
-      if (res.ok && res.drc) {
-        const idx = state.hw.drcs.findIndex((x) => x.cmd === drc.cmd);
-        if (idx >= 0) state.hw.drcs[idx] = res.drc;
-        if (res.chip) updateDspUtilizationMeter(res.chip);
-        if (res.offload) updateOffloadUI(res.offload);
-        renderLimiterStrip();
-        showToast(`${drc.name}: ${name}`);
-      }
+  const pBar = document.getElementById(presetBarId);
+  if (pBar) {
+    pBar.innerHTML = "";
+    const presets = state.hw.limiter_presets || {};
+    Object.entries(presets).forEach(([name, desc]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bb-pill-btn";
+      btn.textContent = name.replace(" (Bypass)", "").replace(" (3-Band)", "");
+      btn.dataset.tipTitle = `Limiter Preset: ${name}`;
+      btn.dataset.tip = desc;
+      btn.addEventListener("click", async () => {
+        const res = await apiPost("/api/hw-dsp/limiter-preset", { cmd: drc.cmd, name });
+        if (res.ok && res.drc) {
+          const idx = state.hw.drcs.findIndex((x) => x.cmd === drc.cmd);
+          if (idx >= 0) state.hw.drcs[idx] = res.drc;
+          if (res.chip) updateDspUtilizationMeter(res.chip);
+          if (res.offload) updateOffloadUI(res.offload);
+          renderLimiterStrip();
+          showToast(`${drc.name}: ${name}`);
+        }
+      });
+      pBar.appendChild(btn);
     });
-    pBar.appendChild(btn);
-  });
+  }
 
   const byKey = Object.fromEntries((drc.params || []).map((p) => [p.key, p]));
-  const mainHost = document.getElementById("limiter-knobs-host");
-  mainHost.innerHTML = "";
-  const primaryKeys = ["thresh_full", "ratio_full", "attack_full", "release_full", "fc", "pregain_1"];
-  primaryKeys.forEach((k) => {
-    const p = byKey[k];
-    if (!p) return;
-    mainHost.appendChild(
-      createKnob({
-        label: p.label.replace("Full ", ""),
-        value: p.value,
-        min: p.min,
-        max: p.max,
-        step: p.scale > 1 ? (k === "pregain_1" ? 0.05 : 0.5) : 1,
-        unit: p.unit,
-        scale: p.scale,
-        tipTitle: `${drc.name} — ${p.label}`,
-        tip: PARAM_TIPS[k] || "",
-        focusMeta: {
-          key: `hw_param:${drc.cmd}:${p.index}`,
-          kind: "hw_param",
-          cmd: drc.cmd,
-          param_index: p.index,
-          label: `${drc.name.split(" ")[0]} ${p.label.replace("Full ", "")}`,
+  const mainHost = document.getElementById(knobsHostId);
+  if (mainHost) {
+    mainHost.innerHTML = "";
+    ["thresh_full", "ratio_full", "attack_full", "release_full", "fc", "pregain_1"].forEach((k) => {
+      const p = byKey[k];
+      if (!p) return;
+      mainHost.appendChild(
+        createKnob({
+          label: p.label.replace("Full ", ""),
           value: p.value,
           min: p.min,
           max: p.max,
           step: p.scale > 1 ? (k === "pregain_1" ? 0.05 : 0.5) : 1,
           unit: p.unit,
           scale: p.scale,
-        },
-        onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
-      })
-    );
-  });
+          tipTitle: `${drc.name} — ${p.label}`,
+          tip: PARAM_TIPS[k] || "",
+          focusMeta: {
+            key: `hw_param:${drc.cmd}:${p.index}`,
+            kind: "hw_param",
+            bus,
+            cmd: drc.cmd,
+            param_index: p.index,
+            label: `${drc.name.split(" ")[0]} ${p.label.replace("Full ", "")}`,
+            value: p.value,
+            min: p.min,
+            max: p.max,
+            step: p.scale > 1 ? (k === "pregain_1" ? 0.05 : 0.5) : 1,
+            unit: p.unit,
+            scale: p.scale,
+          },
+          onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
+        })
+      );
+    });
+  }
 
-  // Advanced 3-band controls
-  const advHost = document.getElementById("limiter-adv-host");
-  advHost.innerHTML = "";
-  const advKeys = [
-    "mode", "thresh_low", "ratio_low", "attack_low", "release_low",
-    "thresh_high", "ratio_high", "attack_high", "release_high", "pregain_2",
-  ];
-  advKeys.forEach((k) => {
-    const p = byKey[k];
-    if (!p) return;
-    advHost.appendChild(
-      createKnob({
-        label: p.label,
-        value: p.value,
-        min: p.min,
-        max: p.max,
-        step: p.scale > 1 ? (k === "pregain_2" ? 0.05 : 0.5) : 1,
-        unit: p.unit,
-        scale: p.scale,
-        tipTitle: `${drc.name} — ${p.label}`,
-        tip: PARAM_TIPS[k] || "",
-        focusMeta: {
-          key: `hw_param:${drc.cmd}:${p.index}`,
-          kind: "hw_param",
-          cmd: drc.cmd,
-          param_index: p.index,
-          label: `${drc.name.split(" ")[0]} ${p.label}`,
+  const advHost = document.getElementById(advHostId);
+  if (advHost) {
+    advHost.innerHTML = "";
+    [
+      "mode", "thresh_low", "ratio_low", "attack_low", "release_low",
+      "thresh_high", "ratio_high", "attack_high", "release_high", "pregain_2",
+    ].forEach((k) => {
+      const p = byKey[k];
+      if (!p) return;
+      advHost.appendChild(
+        createKnob({
+          label: p.label,
           value: p.value,
           min: p.min,
           max: p.max,
           step: p.scale > 1 ? (k === "pregain_2" ? 0.05 : 0.5) : 1,
           unit: p.unit,
           scale: p.scale,
-        },
-        onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
-      })
-    );
+          tipTitle: `${drc.name} — ${p.label}`,
+          tip: PARAM_TIPS[k] || "",
+          focusMeta: {
+            key: `hw_param:${drc.cmd}:${p.index}`,
+            kind: "hw_param",
+            bus,
+            cmd: drc.cmd,
+            param_index: p.index,
+            label: `${drc.name.split(" ")[0]} ${p.label}`,
+            value: p.value,
+            min: p.min,
+            max: p.max,
+            step: p.scale > 1 ? (k === "pregain_2" ? 0.05 : 0.5) : 1,
+            unit: p.unit,
+            scale: p.scale,
+          },
+          onChange: (val) => sendHwParamDebounced(drc.cmd, p.index, val),
+        })
+      );
+    });
+  }
+}
+
+function renderLimiterStrip() {
+  if (!state.hw || !state.hw.drcs) return;
+  const outDrc = state.hw.drcs.find((d) => d.cmd === 0x98);
+  renderLimiterCard(outDrc, {
+    toggleId: "btn-out-limiter-toggle",
+    presetBarId: "out-limiter-preset-bar",
+    knobsHostId: "out-limiter-knobs",
+    advHostId: "out-limiter-adv",
+    bus: "output",
   });
+
+  const inDrc = state.hw.drcs.find((d) => d.cmd === state.selectedInputLimiterCmd)
+    || state.hw.drcs.find((d) => d.cmd === 0x99);
+  if (inDrc) {
+    const hexEl = document.getElementById("in-limiter-hex");
+    if (hexEl) hexEl.textContent = inDrc.cmd_hex;
+    document.querySelectorAll("#in-limiter-target-tabs .bb-seg-btn").forEach((b) => {
+      b.classList.toggle("active", parseInt(b.dataset.drc, 16) === inDrc.cmd);
+    });
+    renderLimiterCard(inDrc, {
+      toggleId: "btn-in-limiter-toggle",
+      presetBarId: "in-limiter-preset-bar",
+      knobsHostId: "in-limiter-knobs",
+      advHostId: "in-limiter-adv",
+      bus: "input",
+    });
+  }
 }
 
 /* ==================== HARDWARE DSP ROTARY KNOB MODULES ==================== */
@@ -1011,6 +1101,7 @@ function buildKnobModule(mod) {
           focusMeta: {
             key: `hw_param:${mod.cmd}:${p.index}`,
             kind: "hw_param",
+            bus: busForCmd(mod.cmd),
             cmd: mod.cmd,
             param_index: p.index,
             label: `${mod.name} ${p.label}`,
@@ -1127,6 +1218,7 @@ function renderReverbDeck(fxByCmd) {
             focusMeta: {
               key: `hw_param:${cmd}:${p.index}`,
               kind: "hw_param",
+              bus: "input",
               cmd,
               param_index: p.index,
               label: `${mod.name} ${p.label}`,
@@ -1274,19 +1366,36 @@ function renderHardwareDSP(hw) {
 function renderHardwareEqSelector(eqs) {
   const bar = document.getElementById("hw-eq-selector");
   bar.innerHTML = "";
-  Object.entries(eqs).forEach(([hex, eq]) => {
+  const entries = Object.entries(eqs);
+  const outEntries = entries.filter(([hex]) => hex === "0x9B");
+  const inEntries = entries.filter(([hex]) => hex !== "0x9B");
+
+  const makeBtn = ([hex, eq], bus) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "bb-pill-btn" + (state.selectedEqHex === hex ? " active" : "");
-    btn.textContent = `${eq.name} (${eq.enabled ? "ON" : "OFF"})`;
+    btn.dataset.bus = bus;
+    btn.innerHTML = `<span class="bb-bus-dot"></span>${eq.name} (${eq.enabled ? "ON" : "OFF"})`;
     btn.addEventListener("click", () => {
       state.selectedEqHex = hex;
       renderHardwareEqSelector(eqs);
       renderHardwareEqControls();
       drawHardwareEqCurves();
     });
-    bar.appendChild(btn);
-  });
+    return btn;
+  };
+
+  outEntries.forEach((e) => bar.appendChild(makeBtn(e, "output")));
+  if (outEntries.length && inEntries.length) {
+    const sep = document.createElement("span");
+    sep.className = "bb-eq-bus-sep";
+    sep.setAttribute("aria-hidden", "true");
+    bar.appendChild(sep);
+  }
+  inEntries.forEach((e) => bar.appendChild(makeBtn(e, "input")));
+
+  const dockEl = document.getElementById("dock-eq-studio");
+  if (dockEl) dockEl.dataset.bus = state.selectedEqHex === "0x9B" ? "output" : "input";
 }
 
 function renderHardwareEqControls() {
@@ -1325,12 +1434,14 @@ function renderHardwareEqControls() {
         tableRow.querySelector(".eq-g").value = g;
       }
       drawHardwareEqCurves();
+      scheduleHardwareEqApply();
     });
     bindHoverFocus(
       col,
       {
         key: `hw_eq_band:${eq.cmd}:${idx}`,
         kind: "hw_eq_band",
+        bus: eq.cmd === 0x9B ? "output" : "input",
         cmd: eq.cmd,
         band_index: idx,
         label: `${eq.name} ${fLabel}Hz`,
@@ -1379,12 +1490,17 @@ function renderHardwareEqControls() {
       if (sl) sl.value = g;
       if (lbl) lbl.textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)}`;
       drawHardwareEqCurves();
+      scheduleHardwareEqApply();
     });
+    tr.querySelector(".eq-en").addEventListener("change", () => scheduleHardwareEqApply());
+    tr.querySelector(".eq-type").addEventListener("change", () => scheduleHardwareEqApply());
+    tr.querySelector(".eq-f0").addEventListener("change", () => scheduleHardwareEqApply());
+    tr.querySelector(".eq-q").addEventListener("change", () => scheduleHardwareEqApply());
     tbody.appendChild(tr);
   });
 }
 
-async function applyCurrentHardwareEq() {
+async function applyCurrentHardwareEq(quiet = false) {
   if (!state.hw || !state.hw.eqs) return;
   const eq = state.hw.eqs[state.selectedEqHex];
   if (!eq) return;
@@ -1405,9 +1521,26 @@ async function applyCurrentHardwareEq() {
   if (res.ok && res.eq) {
     state.hw.eqs[state.selectedEqHex] = res.eq;
     if (res.chip) updateDspUtilizationMeter(res.chip);
-    renderHardwareDSP(state.hw);
-    showToast(`Applied ${eq.name} to BP1048B2 silicon`);
-  } else {
+    if (res.offload) updateOffloadUI(res.offload);
+    if (quiet) {
+      drawHardwareEqCurves();
+      if (state.selectedEqHex === "0x9B") {
+        const eqCard = document.getElementById("music-eq-card");
+        const eqBtn = document.getElementById("btn-toggle-music-eq");
+        if (eqCard) eqCard.classList.toggle("on", Boolean(res.eq.enabled));
+        if (eqBtn) {
+          eqBtn.classList.toggle("on", Boolean(res.eq.enabled));
+          eqBtn.textContent = res.eq.enabled ? "ON" : "OFF";
+        }
+        const activeBands = (res.eq.bands || []).filter((b) => b.enabled).length;
+        const metaEl = document.getElementById("music-eq-meta");
+        if (metaEl) metaEl.textContent = `0x9B · ${activeBands}/10 bands`;
+      }
+    } else {
+      renderHardwareDSP(state.hw);
+      showToast(`Applied ${eq.name} to BP1048B2 silicon`);
+    }
+  } else if (!quiet) {
     showToast(`EQ Error: ${res.error || "failed"}`);
   }
 }
@@ -1415,12 +1548,17 @@ async function applyCurrentHardwareEq() {
 /* ==================== 16-CHANNEL VERTICAL HARDWARE MIXER ==================== */
 
 function renderHardwareGains(gains) {
-  const grid = document.getElementById("hw-gain-grid");
-  grid.innerHTML = "";
-  gains.forEach((g) => {
+  const outGrid = document.getElementById("hw-gain-grid-output");
+  const inGrid = document.getElementById("hw-gain-grid-input");
+  if (!outGrid || !inGrid) return;
+  outGrid.innerHTML = "";
+  inGrid.innerHTML = "";
+
+  const byCmd = Object.fromEntries(gains.map((g) => [g.cmd, g]));
+  const buildStrip = (g, bus) => {
     const strip = document.createElement("div");
     strip.className = "bb-vmix-strip";
-    strip.dataset.tipTitle = `${g.name} (${g.cmd_hex})`;
+    strip.dataset.tipTitle = `${g.name} (${g.cmd_hex} · ${bus.toUpperCase()})`;
     strip.dataset.tip = GAIN_TIPS[g.name] || "Internal Q4.12 hardware bus gain control.";
     strip.innerHTML = `
       <span class="bb-mono" style="font-size:10.5px;">${g.gain_db >= 0 ? "+" : ""}${g.gain_db.toFixed(1)}</span>
@@ -1452,6 +1590,7 @@ function renderHardwareGains(gains) {
       {
         key: `hw_gain:${g.cmd}`,
         kind: "hw_gain",
+        bus,
         cmd: g.cmd,
         label: g.name,
         value: g.gain_db,
@@ -1467,8 +1606,11 @@ function renderHardwareGains(gains) {
         dbEl.textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
       }
     );
-    grid.appendChild(strip);
-  });
+    return strip;
+  };
+
+  OUTPUT_GAIN_CMDS.forEach((cmd) => { if (byCmd[cmd]) outGrid.appendChild(buildStrip(byCmd[cmd], "output")); });
+  INPUT_GAIN_CMDS.forEach((cmd) => { if (byCmd[cmd]) inGrid.appendChild(buildStrip(byCmd[cmd], "input")); });
 }
 
 /* ==================== HARDWARE KEY REMAPPER ==================== */
@@ -1746,21 +1888,39 @@ function bindEvents() {
     btn.addEventListener("click", () => applyUiMode(btn.dataset.mode));
   });
 
+  document.querySelectorAll("#bus-view-switch .bb-bus-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyBusView(btn.dataset.busView));
+  });
+
   document.getElementById("clip-badge").addEventListener("click", () => {
     state.clipLatched = false;
     document.getElementById("clip-badge").classList.remove("hot");
   });
 
-  // Limiter Target & Toggle
-  document.querySelectorAll("#limiter-target-tabs .bb-seg-btn").forEach((btn) => {
+  // Output Limiter (0x98) toggle
+  document.getElementById("btn-out-limiter-toggle").addEventListener("click", async () => {
+    const drc = (state.hw?.drcs || []).find((d) => d.cmd === 0x98);
+    if (!drc) return;
+    const res = await apiPost("/api/hw-dsp/param", { cmd: 0x98, param_index: 0, value: drc.enabled ? 0 : 1 });
+    if (res.ok && res.drc) {
+      const idx = state.hw.drcs.findIndex((x) => x.cmd === 0x98);
+      if (idx >= 0) state.hw.drcs[idx] = res.drc;
+      if (res.chip) updateDspUtilizationMeter(res.chip);
+      renderLimiterStrip();
+      showToast(`Output Limiter (0x98): ${res.drc.enabled ? "ON" : "OFF"}`);
+    }
+  });
+
+  // Input Limiter (0x99 Mic / 0x9A Rec) target tabs & toggle
+  document.querySelectorAll("#in-limiter-target-tabs .bb-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.selectedLimiterCmd = parseInt(btn.dataset.drc, 16);
+      state.selectedInputLimiterCmd = parseInt(btn.dataset.drc, 16);
       renderLimiterStrip();
     });
   });
 
-  document.getElementById("btn-limiter-toggle").addEventListener("click", async () => {
-    const drc = (state.hw?.drcs || []).find((d) => d.cmd === state.selectedLimiterCmd);
+  document.getElementById("btn-in-limiter-toggle").addEventListener("click", async () => {
+    const drc = (state.hw?.drcs || []).find((d) => d.cmd === state.selectedInputLimiterCmd);
     if (!drc) return;
     const res = await apiPost("/api/hw-dsp/param", { cmd: drc.cmd, param_index: 0, value: drc.enabled ? 0 : 1 });
     if (res.ok && res.drc) {
@@ -1917,6 +2077,7 @@ function bindEvents() {
       {
         key: "hw_eq_pregain",
         kind: "hw_eq_pregain",
+        bus: "output",
         cmd: 0x9B,
         label: "EQ Pre-Gain",
         value: 0,
@@ -1938,6 +2099,7 @@ function bindEvents() {
       const entry = liveControlRegistry.get("hw_eq_pregain");
       if (eq && entry) {
         entry.meta.cmd = eq.cmd;
+        entry.meta.bus = eq.cmd === 0x9B ? "output" : "input";
         entry.meta.value = Number(eq.pregain_db || 0);
         entry.meta.label = `${eq.name} Pre-Gain`;
       }
@@ -1951,6 +2113,7 @@ function bindEvents() {
       {
         key: "alsa_mic",
         kind: "alsa_mic",
+        bus: "input",
         label: "Mic Input Gain",
         value: 100,
         min: 0,
@@ -1983,16 +2146,34 @@ function bindEvents() {
     }
   });
 
-  // EQ Studio apply + pregain
+  // Live Auto-Persist controls
+  document.getElementById("btn-auto-persist").addEventListener("click", async () => {
+    const cur = document.getElementById("btn-auto-persist").getAttribute("aria-pressed") === "true";
+    const res = await apiPost("/api/hw-dsp/auto-persist", { enabled: !cur });
+    if (res.ok && res.live_persist) {
+      updateLivePersistUI(res.live_persist);
+      showToast(`Live Auto-Save: ${!cur ? "ON" : "OFF"}`);
+    }
+  });
+  document.getElementById("btn-save-live-now").addEventListener("click", async () => {
+    const res = await apiPost("/api/hw-dsp/auto-persist", { save_now: true });
+    if (res.live_persist) updateLivePersistUI(res.live_persist);
+    if (res.profiles_state) renderHardwareProfiles(res.profiles_state);
+    showToast(res.ok ? "Saved live chip state as auto-boot" : "Failed to save live state");
+  });
+
+  // EQ Studio apply + live pregain + live enable
+  document.getElementById("hw-eq-enable").addEventListener("change", () => scheduleHardwareEqApply());
   document.getElementById("hw-eq-pregain").addEventListener("input", (e) => {
     document.getElementById("val-hw-eq-pregain").textContent = `${parseFloat(e.target.value).toFixed(2)} dB`;
     const eq = state.hw?.eqs?.[state.selectedEqHex];
     if (eq) {
       eq.pregain_db = parseFloat(e.target.value);
       drawHardwareEqCurves();
+      scheduleHardwareEqApply();
     }
   });
-  document.getElementById("btn-hw-eq-apply").addEventListener("click", applyCurrentHardwareEq);
+  document.getElementById("btn-hw-eq-apply").addEventListener("click", () => applyCurrentHardwareEq(false));
 
   // Vertical ALSA faders
   const volPb = document.getElementById("vol-playback");
@@ -2097,6 +2278,7 @@ async function init() {
   initTooltipEngine();
   applyTheme(localStorage.getItem("bb_gs3_theme") || "g100");
   applyUiMode(localStorage.getItem("bb_gs3_ui_mode") || "simple");
+  applyBusView(localStorage.getItem("bb_gs3_bus_view") || "all");
   bindEvents();
 
   const res = await fetch("/api/state");
@@ -2106,6 +2288,7 @@ async function init() {
   updateMixerUI(data.mixer);
   renderHardwareDSP(data.hw_dsp);
   renderHardwareProfiles(data.hw_profiles);
+  updateLivePersistUI(data.live_persist);
   renderKeymap(data.keymap);
   updateDspUI(data.dsp);
   updateOffloadUI(data.offload);
@@ -2120,6 +2303,7 @@ async function init() {
     if (msg.hid_events && msg.hid_events.length) renderHidEvents(msg.hid_events);
     if (msg.last_key) highlightPressedKey(msg.last_key);
     if (msg.knob_update) handleKnobUpdate(msg.knob_update);
+    if (msg.live_persist) updateLivePersistUI(msg.live_persist);
     if (msg.hw_telemetry && msg.hw_telemetry.available) updateDspUtilizationMeter(msg.hw_telemetry.chip);
     if (msg.offload) updateOffloadUI(msg.offload);
     if (msg.tone) {
