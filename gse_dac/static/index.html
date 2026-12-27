@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GSE-DAC Studio Control — GS3 (8888:1234)</title>
+  <title>GSE-DAC Hardware DSP Console — MVSILICON BP1048B2</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -11,19 +11,16 @@
     <div class="brand">
       <div class="brand-dot" id="conn-dot"></div>
       <div>
-        <h1>GSE-DAC Studio Console</h1>
+        <h1>GSE-DAC Hardware DSP Console</h1>
         <div class="subtitle" id="hw-subtitle">Probing GS3 (8888:1234)...</div>
       </div>
     </div>
 
     <div class="topbar-telemetry">
+      <div class="pill accent-pill" id="pill-chip">MVSILICON DSP: --</div>
+      <div class="pill" id="pill-cpu">DSP CPU: --%</div>
       <div class="pill" id="pill-rate">-- Hz</div>
-      <div class="pill" id="pill-format">S16_LE 2ch</div>
       <div class="pill" id="pill-status">IDLE</div>
-      <button class="dsp-toggle" id="btn-dsp-toggle" type="button">
-        <span class="led" id="dsp-led"></span>
-        <span id="dsp-toggle-label">DSP: BYPASS</span>
-      </button>
     </div>
   </header>
 
@@ -47,188 +44,296 @@
     <div class="clip-badge" id="clip-badge">CLIP</div>
   </section>
 
-  <main class="grid">
-    <!-- LEFT COLUMN -->
-    <div class="col">
-      <!-- HARDWARE MIXER -->
+  <nav class="tabs-bar">
+    <button type="button" class="tab-btn active" data-tab="hw-fx">1. On-Chip Reverb, Noise &amp; FX</button>
+    <button type="button" class="tab-btn" data-tab="hw-eq">2. On-Chip 10-Band Parametric EQ &amp; DRC</button>
+    <button type="button" class="tab-btn" data-tab="hw-mixer">3. Internal 16-Ch Mixer, ALSA &amp; Diagnostics</button>
+    <button type="button" class="tab-btn" data-tab="sw-dsp">4. Optional Host PipeWire DSP</button>
+  </nav>
+
+  <!-- TAB 1: ON-CHIP HARDWARE EFFECTS -->
+  <main class="tab-panel active" id="tab-hw-fx">
+    <div class="banner-card" id="hw-unavailable" style="display:none;">
+      <strong>On-Chip MVSILICON Interface 4 is locked.</strong>
+      Install <code>99-gs3-dac.rules</code> and reload udev to control the 48 hardware DSP modules directly.
+    </div>
+
+    <section class="card preset-strip">
+      <div class="card-head" style="margin-bottom: 10px;">
+        <h2>Hardware DSP Scene Presets <span class="badge-hw">100% ON-CHIP SILICON</span></h2>
+        <span class="hint" style="margin:0;">Applies directly to the GS3's MVSILICON BP1048B2 RAM (0% laptop CPU)</span>
+      </div>
+      <div class="presets-bar" id="hw-presets-bar"></div>
+    </section>
+
+    <div class="fx-columns">
       <section class="card">
         <div class="card-head">
-          <h2>Hardware ALSA Mixer</h2>
-          <span class="tag">Direct USB UAC 1.0</span>
+          <h2>Hardware Noise Suppression &amp; Anti-Feedback</h2>
+          <span class="tag accent">On-Chip Expander / Gate / Howling</span>
         </div>
-
-        <div class="control-group">
-          <div class="control-row">
-            <label for="vol-playback">PCM Playback Volume</label>
-            <div class="control-right">
-              <span class="mono" id="val-playback">--%</span>
-              <button class="btn-mini" id="btn-mute-playback" type="button">Mute</button>
-            </div>
-          </div>
-          <input type="range" id="vol-playback" min="0" max="100" value="72" />
-          <div class="hint" id="hint-playback">Raw ALSA: -- / 999 (UAC quirk: 0.00..3.90 dB descriptor)</div>
-        </div>
-
-        <div class="control-group">
-          <div class="control-row">
-            <label for="vol-mic">Mic Capture Gain</label>
-            <div class="control-right">
-              <span class="mono" id="val-mic">--%</span>
-              <button class="btn-mini" id="btn-mute-mic" type="button">Mute</button>
-            </div>
-          </div>
-          <input type="range" id="vol-mic" min="0" max="100" value="100" />
-          <div class="hint" id="hint-mic">Raw ALSA: -- / 3996 (0.00..+15.60 dB stereo ADC)</div>
-        </div>
-
-        <div class="control-group">
-          <div class="control-row">
-            <label>Hardware Sample Rate</label>
-            <div class="segmented" id="rate-buttons">
-              <button type="button" data-rate="0">Auto</button>
-              <button type="button" data-rate="44100">44.1 kHz</button>
-              <button type="button" data-rate="48000" class="active">48 kHz</button>
-            </div>
-          </div>
-        </div>
+        <div class="fx-list" id="fx-group-noise"></div>
       </section>
 
-      <!-- SPATIAL & SOUNDSTAGE -->
       <section class="card">
         <div class="card-head">
-          <h2>Soundstage &amp; Spatial Matrix</h2>
-          <span class="tag accent">32-bit Float DSP</span>
+          <h2>Hardware Reverbs &amp; Echo Engines</h2>
+          <span class="tag accent">Mic Reverb · Plate · Pro · Echo</span>
         </div>
-
-        <div class="control-group">
-          <div class="control-row">
-            <label for="dsp-width">Stereo Width / Crossfeed</label>
-            <span class="mono" id="val-width">100% (Stereo)</span>
-          </div>
-          <input type="range" id="dsp-width" min="0" max="160" value="100" />
-          <div class="quick-pills">
-            <button type="button" class="btn-pill" data-width="0">Mono (0%)</button>
-            <button type="button" class="btn-pill" data-width="70">Crossfeed (70%)</button>
-            <button type="button" class="btn-pill" data-width="100">Stereo (100%)</button>
-            <button type="button" class="btn-pill" data-width="145">Wide (145%)</button>
-          </div>
-        </div>
-
-        <div class="control-group">
-          <div class="control-row">
-            <label for="dsp-balance">L / R Balance</label>
-            <span class="mono" id="val-balance">Center</span>
-          </div>
-          <input type="range" id="dsp-balance" min="-100" max="100" value="0" />
-        </div>
-
-        <div class="control-row compact">
-          <label class="checkbox-label">
-            <input type="checkbox" id="dsp-swap" />
-            Swap Left &amp; Right Channels
-          </label>
-          <span class="mono small" id="matrix-readout">L[1.00, 0.00] R[0.00, 1.00]</span>
-        </div>
-      </section>
-
-      <!-- DIAGNOSTICS & TEST TONES -->
-      <section class="card">
-        <div class="card-head">
-          <h2>Diagnostics &amp; Test Generator</h2>
-          <span class="tag" id="tone-status">READY</span>
-        </div>
-
-        <div class="btn-grid">
-          <button type="button" class="btn-test" data-mode="sine" data-channel="left">Test Left</button>
-          <button type="button" class="btn-test" data-mode="sine" data-channel="right">Test Right</button>
-          <button type="button" class="btn-test" data-mode="sine" data-channel="both">Test Stereo</button>
-          <button type="button" class="btn-test" data-mode="sweep" data-channel="both">Freq Sweep</button>
-          <button type="button" class="btn-test" data-mode="pink" data-channel="both">Pink Noise</button>
-          <button type="button" class="btn-test" data-mode="white" data-channel="both">White Noise</button>
-        </div>
-
-        <div class="control-group" style="margin-top: 12px;">
-          <div class="control-row">
-            <label for="tone-freq">Sine Frequency</label>
-            <div class="control-right">
-              <span class="mono" id="val-tone-freq">440 Hz</span>
-              <button type="button" class="btn-mini danger" id="btn-tone-stop">Stop</button>
-            </div>
-          </div>
-          <input type="range" id="tone-freq" min="30" max="12000" value="440" />
-        </div>
+        <div class="fx-list" id="fx-group-reverb"></div>
       </section>
     </div>
 
-    <!-- RIGHT COLUMN -->
-    <div class="col">
-      <!-- 10-BAND STUDIO EQ -->
+    <div class="fx-columns" style="margin-top: 18px;">
       <section class="card">
         <div class="card-head">
-          <h2>10-Band Parametric / Graphic EQ</h2>
-          <div class="eq-actions">
+          <h2>Hardware Music Enhancement &amp; Spatial FX</h2>
+          <span class="tag accent">3D · Virtual Bass · Exciter · Chorus</span>
+        </div>
+        <div class="fx-list" id="fx-group-music"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Hardware Vocal &amp; Pitch Processors</h2>
+          <span class="tag accent">Auto-Tune · Voice Changer · Pitch</span>
+        </div>
+        <div class="fx-list" id="fx-group-voice"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- TAB 2: ON-CHIP HARDWARE 10-BAND PARAMETRIC EQ & DRC -->
+  <main class="tab-panel" id="tab-hw-eq">
+    <div class="hw-eq-top">
+      <section class="card" style="flex: 2;">
+        <div class="card-head">
+          <h2>On-Chip 10-Band Parametric EQs (6 Independent Hardware EQ Engines)</h2>
+          <div class="control-right">
+            <label class="checkbox-label">
+              <input type="checkbox" id="hw-eq-enable" />
+              EQ Enabled
+            </label>
+            <button type="button" class="btn-mini primary" id="btn-hw-eq-apply">Apply to Chip</button>
+          </div>
+        </div>
+
+        <div class="presets-bar" id="hw-eq-selector"></div>
+
+        <div class="control-group">
+          <div class="control-row">
+            <label for="hw-eq-pregain">Hardware EQ Pre-Gain</label>
+            <span class="mono" id="val-hw-eq-pregain">0.00 dB</span>
+          </div>
+          <input type="range" id="hw-eq-pregain" min="-18" max="12" step="0.5" value="0" />
+        </div>
+
+        <div class="eq-table-wrap">
+          <table class="eq-table">
+            <thead>
+              <tr>
+                <th>Band</th>
+                <th>On</th>
+                <th>Filter Type</th>
+                <th>Freq (Hz)</th>
+                <th>Q</th>
+                <th>Gain (dB)</th>
+              </tr>
+            </thead>
+            <tbody id="hw-eq-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" style="flex: 1;">
+        <div class="card-head">
+          <h2>Hardware 3-Band DRCs</h2>
+          <span class="tag accent">Dynamic Range Compression</span>
+        </div>
+        <div class="fx-list" id="hw-drc-list"></div>
+        <p class="hint" style="margin-top: 12px;">
+          The GS3's MVSILICON silicon includes three independent 3-band hardware compressors/limiters for
+          <strong>Music</strong>, <strong>Mic</strong>, and <strong>USB Recording</strong> paths.
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <!-- TAB 3: INTERNAL 16-CH HARDWARE MIXER, ALSA & DIAGNOSTICS -->
+  <main class="tab-panel" id="tab-hw-mixer">
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <h2>USB Audio Class (ALSA) Mixer</h2>
+            <span class="tag">Direct UAC 1.0</span>
+          </div>
+          <div class="control-group">
+            <div class="control-row">
+              <label for="vol-playback">PCM Playback Volume</label>
+              <div class="control-right">
+                <span class="mono" id="val-playback">--%</span>
+                <button class="btn-mini" id="btn-mute-playback" type="button">Mute</button>
+              </div>
+            </div>
+            <input type="range" id="vol-playback" min="0" max="100" value="72" />
+            <div class="hint" id="hint-playback">Raw ALSA: -- / 999</div>
+          </div>
+          <div class="control-group">
+            <div class="control-row">
+              <label for="vol-mic">Mic Capture Gain</label>
+              <div class="control-right">
+                <span class="mono" id="val-mic">--%</span>
+                <button class="btn-mini" id="btn-mute-mic" type="button">Mute</button>
+              </div>
+            </div>
+            <input type="range" id="vol-mic" min="0" max="100" value="100" />
+            <div class="hint" id="hint-mic">Raw ALSA: -- / 3996</div>
+          </div>
+          <div class="control-group">
+            <div class="control-row">
+              <label>Hardware Sample Rate</label>
+              <div class="segmented" id="rate-buttons">
+                <button type="button" data-rate="0">Auto</button>
+                <button type="button" data-rate="44100">44.1 kHz</button>
+                <button type="button" data-rate="48000" class="active">48 kHz</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Diagnostics &amp; Test Generator</h2>
+            <span class="tag" id="tone-status">READY</span>
+          </div>
+          <div class="btn-grid">
+            <button type="button" class="btn-test" data-mode="sine" data-channel="left">Test Left</button>
+            <button type="button" class="btn-test" data-mode="sine" data-channel="right">Test Right</button>
+            <button type="button" class="btn-test" data-mode="sine" data-channel="both">Test Stereo</button>
+            <button type="button" class="btn-test" data-mode="sweep" data-channel="both">Freq Sweep</button>
+            <button type="button" class="btn-test" data-mode="pink" data-channel="both">Pink Noise</button>
+            <button type="button" class="btn-test" data-mode="white" data-channel="both">White Noise</button>
+          </div>
+          <div class="control-group" style="margin-top: 12px;">
+            <div class="control-row">
+              <label for="tone-freq">Sine Frequency</label>
+              <div class="control-right">
+                <span class="mono" id="val-tone-freq">440 Hz</span>
+                <button type="button" class="btn-mini danger" id="btn-tone-stop">Stop</button>
+              </div>
+            </div>
+            <input type="range" id="tone-freq" min="30" max="12000" value="440" />
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>USB Interfaces &amp; Live HID Buttons</h2>
+            <span class="tag" id="hid-status">HID: --</span>
+          </div>
+          <table class="mini-table">
+            <thead><tr><th>IF</th><th>Class</th><th>EP</th><th>Driver</th></tr></thead>
+            <tbody id="usb-if-body"></tbody>
+          </table>
+          <div class="hid-log" id="hid-log" style="margin-top: 10px;">
+            <div class="hid-empty">Press physical buttons on the GS3 DAC to see live HID events...</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <h2>On-Chip 16-Channel Internal Gain Matrix (0xA1–0xB0)</h2>
+            <span class="tag accent">Q4.12 Hardware Gains</span>
+          </div>
+          <div class="gain-grid" id="hw-gain-grid"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 4: OPTIONAL HOST PIPEWIRE DSP -->
+  <main class="tab-panel" id="tab-sw-dsp">
+    <section class="card" style="margin-bottom: 18px;">
+      <div class="card-head" style="margin-bottom:0;">
+        <div>
+          <h2>Optional Host-Side PipeWire 32-bit Float DSP</h2>
+          <div class="hint">Software fallback on your laptop (kept bypassed by default so all processing stays on the GS3 silicon).</div>
+        </div>
+        <button class="dsp-toggle" id="btn-dsp-toggle" type="button">
+          <span class="led" id="dsp-led"></span>
+          <span id="dsp-toggle-label">HOST DSP: BYPASS</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <h2>Host Soundstage &amp; Spatial Matrix</h2>
+            <span class="tag">PipeWire Filter-Chain</span>
+          </div>
+          <div class="control-group">
+            <div class="control-row">
+              <label for="dsp-width">Stereo Width / Crossfeed</label>
+              <span class="mono" id="val-width">100% (Stereo)</span>
+            </div>
+            <input type="range" id="dsp-width" min="0" max="160" value="100" />
+            <div class="quick-pills">
+              <button type="button" class="btn-pill" data-width="0">Mono (0%)</button>
+              <button type="button" class="btn-pill" data-width="70">Crossfeed (70%)</button>
+              <button type="button" class="btn-pill" data-width="100">Stereo (100%)</button>
+              <button type="button" class="btn-pill" data-width="145">Wide (145%)</button>
+            </div>
+          </div>
+          <div class="control-group">
+            <div class="control-row">
+              <label for="dsp-balance">L / R Balance</label>
+              <span class="mono" id="val-balance">Center</span>
+            </div>
+            <input type="range" id="dsp-balance" min="-100" max="100" value="0" />
+          </div>
+          <div class="control-row compact">
+            <label class="checkbox-label">
+              <input type="checkbox" id="dsp-swap" />
+              Swap Left &amp; Right Channels
+            </label>
+            <span class="mono small" id="matrix-readout">L[1.00, 0.00] R[0.00, 1.00]</span>
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <h2>Host 10-Band EQ</h2>
             <button type="button" class="btn-mini" id="btn-eq-flat">Reset Flat</button>
           </div>
-        </div>
-
-        <div class="presets-bar" id="presets-bar"></div>
-
-        <div class="preset-save-row">
-          <input type="text" id="preset-name-input" placeholder="Save current curve as custom preset..." maxlength="40" />
-          <button type="button" class="btn-mini primary" id="btn-save-preset">Save Preset</button>
-        </div>
-
-        <div class="eq-curve-wrap">
-          <canvas id="eq-canvas" width="760" height="150"></canvas>
-        </div>
-
-        <div class="eq-sliders" id="eq-sliders"></div>
-
-        <div class="preamp-bar">
-          <div class="control-row">
-            <label for="dsp-preamp">Master Preamp</label>
-            <div class="control-right">
-              <label class="checkbox-label small">
-                <input type="checkbox" id="dsp-headroom" checked />
-                Auto-Headroom (Anti-Clip)
-              </label>
-              <span class="mono" id="val-preamp">0.0 dB</span>
+          <div class="presets-bar" id="presets-bar"></div>
+          <div class="preset-save-row">
+            <input type="text" id="preset-name-input" placeholder="Save custom host preset..." maxlength="40" />
+            <button type="button" class="btn-mini primary" id="btn-save-preset">Save Preset</button>
+          </div>
+          <div class="eq-curve-wrap"><canvas id="eq-canvas" width="760" height="140"></canvas></div>
+          <div class="eq-sliders" id="eq-sliders"></div>
+          <div class="preamp-bar">
+            <div class="control-row">
+              <label for="dsp-preamp">Host Preamp</label>
+              <div class="control-right">
+                <label class="checkbox-label small">
+                  <input type="checkbox" id="dsp-headroom" checked />
+                  Auto-Headroom
+                </label>
+                <span class="mono" id="val-preamp">0.0 dB</span>
+              </div>
             </div>
+            <input type="range" id="dsp-preamp" min="-18" max="12" step="0.5" value="0" />
           </div>
-          <input type="range" id="dsp-preamp" min="-18" max="12" step="0.5" value="0" />
-        </div>
-      </section>
-
-      <!-- HARDWARE INSPECTOR & HID MONITOR -->
-      <section class="card">
-        <div class="card-head">
-          <h2>Hardware Inspector &amp; Live HID Buttons</h2>
-          <span class="tag" id="hid-status">HID: --</span>
-        </div>
-
-        <div class="inspector-grid">
-          <div>
-            <h3>USB Interfaces (8888:1234)</h3>
-            <table class="mini-table">
-              <thead>
-                <tr><th>IF</th><th>Class</th><th>EP</th><th>Driver</th></tr>
-              </thead>
-              <tbody id="usb-if-body"></tbody>
-            </table>
-            <p class="hint" style="margin-top: 8px;">
-              Interface 4 (HID, 0 EP, 35B descriptor) is the SSS1629 vendor EEPROM/DSP interface.
-              Install <code>99-gs3-dac.rules</code> and run <code>python3 probe.py --probe-if4</code> to inspect it.
-            </p>
-          </div>
-
-          <div>
-            <h3>Live Hardware Button Log</h3>
-            <div class="hid-log" id="hid-log">
-              <div class="hid-empty">Press physical buttons on the GS3 DAC to see live HID events...</div>
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   </main>
 

@@ -1,0 +1,720 @@
+"""Live on-chip hardware DSP driver for the GS3 USB DAC (MVSILICON BP10xx / ACPWorkbench HID protocol).
+
+Communicates directly with the GS3's 32-bit MVSILICON audio DSP processor (Chip ID 0x20,
+BP1048B2-class: 288 MHz RISC+DSP, FPU, hardware FFT accelerator, 320 KB SRAM) over
+USB Interface 4 (Vendor HID Usage Page 0xFF00, 256-byte Output/Input reports, framing
+0xA5 0x5A <cmd> <len> <payload...> 0x16).
+
+100% of audio processing happens on the GS3's onboard DSP silicon with zero host CPU usage.
+"""
+
+from __future__ import annotations
+
+import copy
+import ctypes
+import fcntl
+import math
+import os
+import struct
+import threading
+import time
+from typing import Any
+
+from .hardware import probe_device
+
+USBDEVFS_CONTROL = 0xC0185500
+HID_INTERFACE = 4
+
+
+class _UsbCtrl(ctypes.Structure):
+    _fields_ = [
+        ("bRequestType", ctypes.c_uint8),
+        ("bRequest", ctypes.c_uint8),
+        ("wValue", ctypes.c_uint16),
+        ("wIndex", ctypes.c_uint16),
+        ("wLength", ctypes.c_uint16),
+        ("timeout", ctypes.c_uint32),
+        ("data", ctypes.c_void_p),
+    ]
+
+
+EQ_FILTER_TYPES = {
+    0: "PEQ",
+    1: "LowShelf",
+    2: "HighShelf",
+    3: "LowPass",
+    4: "HighPass",
+    5: "BandPass",
+}
+
+# Hardware effect parameter definitions (each parameter is a 16-bit LE word at index 0..N-1)
+# Schema fields: (key, label, fmt, scale, min_val, max_val, unit)
+#   fmt: 'H' (uint16) or 'h' (int16)
+#   display_val = raw / scale  (or raw if scale == 1)
+EFFECT_SCHEMAS: dict[int, dict[str, Any]] = {
+    0x81: {
+        "name": "Music Noise Suppressor",
+        "group": "noise",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("threshold", "Threshold", "h", 100.0, -90.0, 0.0, "dB"),
+            ("ratio", "Ratio", "H", 1, 1, 1000, ":1"),
+            ("attack", "Attack", "H", 1, 0, 2000, "ms"),
+            ("release", "Release", "H", 1, 0, 5000, "ms"),
+        ],
+    },
+    0x82: {
+        "name": "Mic Noise Suppressor",
+        "group": "noise",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("threshold", "Threshold", "h", 100.0, -90.0, 0.0, "dB"),
+            ("ratio", "Ratio", "H", 1, 1, 1000, ":1"),
+            ("attack", "Attack", "H", 1, 0, 2000, "ms"),
+            ("release", "Release", "H", 1, 0, 5000, "ms"),
+        ],
+    },
+    0x83: {
+        "name": "Mic Freq Shifter (Anti-Howling)",
+        "group": "noise",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("delta_f", "Shift Freq", "H", 1, 1, 10, "Hz"),
+        ],
+    },
+    0x84: {
+        "name": "Mic Howling Detector",
+        "group": "noise",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("suppression_mode", "Suppression Mode", "H", 1, 0, 2, ""),
+        ],
+    },
+    0x8D: {
+        "name": "Mic Silence Detector",
+        "group": "noise",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("level", "Amplitude Threshold", "H", 1, 0, 32767, ""),
+        ],
+    },
+    0x89: {
+        "name": "Mic Echo",
+        "group": "reverb",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("fc", "LPF Cutoff", "H", 1, 500, 20000, "Hz"),
+            ("attenuation", "Feedback", "H", 327.67, 0, 100, "%"),
+            ("delay", "Delay Time", "H", 1, 10, 500, "ms"),
+            ("direct_sound", "Direct Sound Mode", "H", 1, 0, 1, "bool"),
+        ],
+    },
+    0x8A: {
+        "name": "Mic Reverb",
+        "group": "reverb",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("dry_scale", "Dry Level", "H", 1, 0, 200, "%"),
+            ("wet_scale", "Wet Level", "H", 1, 0, 300, "%"),
+            ("width_scale", "Stereo Width", "H", 1, 0, 100, "%"),
+            ("roomsize_scale", "Room Size", "H", 1, 0, 100, "%"),
+            ("damping_scale", "Damping", "H", 1, 0, 100, "%"),
+            ("mono", "Mono Output", "H", 1, 0, 1, "bool"),
+        ],
+    },
+    0x8B: {
+        "name": "Mic Plate Reverb",
+        "group": "reverb",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("highcut_freq", "High Cut", "H", 1, 1000, 20000, "Hz"),
+            ("modulation_en", "Modulation", "H", 1, 0, 1, "bool"),
+            ("predelay", "Pre-Delay", "H", 1, 0, 2000, "smp"),
+            ("diffusion", "Diffusion", "H", 1, 0, 100, "%"),
+            ("decay", "Decay", "H", 1, 0, 100, "%"),
+            ("highfreq_damping", "HF Damping", "H", 1, 1000, 20000, "Hz"),
+            ("wetdrymix", "Wet / Dry Mix", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x8C: {
+        "name": "Mic Pro Reverb",
+        "group": "reverb",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("dry", "Dry Gain", "h", 1, -70, 0, "dB"),
+            ("wet", "Wet Gain", "h", 1, -70, 0, "dB"),
+            ("erwet", "Early Refl. Wet", "h", 1, -70, 0, "dB"),
+            ("erfactor", "ER Factor", "H", 1, 50, 250, "%"),
+            ("erwidth", "ER Width", "h", 1, -100, 100, "%"),
+            ("ertolate", "ER to Late", "H", 1, 0, 100, "%"),
+            ("rt60", "RT60 Decay", "H", 1, 100, 15000, "ms"),
+            ("delay", "Pre-Delay", "H", 1, 0, 100, "ms"),
+            ("width", "Stereo Width", "H", 1, 0, 100, "%"),
+            ("wander", "Wander", "H", 1, 10, 60, "%"),
+            ("spin", "Spin", "H", 1, 0, 1000, ""),
+            ("inputlpf", "Input LPF", "H", 1, 200, 18000, "Hz"),
+            ("damplpf", "Damp LPF", "H", 1, 200, 18000, "Hz"),
+            ("basslpf", "Bass LPF", "H", 1, 50, 1050, "Hz"),
+            ("bassb", "Bass Boost", "H", 1, 0, 50, "%"),
+            ("outputlpf", "Output LPF", "H", 1, 200, 18000, "Hz"),
+        ],
+    },
+    0x92: {
+        "name": "Music 3D Surround",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("intensity", "3D Intensity", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x93: {
+        "name": "Music Virtual Bass",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("fc", "Cutoff Freq", "H", 1, 30, 300, "Hz"),
+            ("intensity", "Bass Intensity", "H", 1, 0, 100, "%"),
+            ("enhanced", "Enhanced Mode", "H", 1, 0, 1, "bool"),
+        ],
+    },
+    0x94: {
+        "name": "Music Virtual Bass Classic",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("fc", "Cutoff Freq", "H", 1, 30, 300, "Hz"),
+            ("intensity", "Bass Intensity", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x96: {
+        "name": "Music Exciter",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("f_cut", "Cutoff Freq", "H", 1, 500, 10000, "Hz"),
+            ("dry", "Dry Level", "H", 1, 0, 100, "%"),
+            ("wet", "Harmonic Wet", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x8F: {
+        "name": "Music Voice Cut",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("wet", "Vocal Cut Depth", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x91: {
+        "name": "Guitar Chorus",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("delay_length", "Delay", "H", 1, 1, 25, "ms"),
+            ("mod_depth", "Mod Depth", "H", 1, 0, 10, ""),
+            ("mod_rate", "Mod Rate", "H", 10.0, 0.1, 10.0, "Hz"),
+            ("feedback", "Feedback", "H", 1, 0, 90, "%"),
+            ("dry", "Dry", "H", 1, 0, 100, "%"),
+            ("wet", "Wet", "H", 1, 0, 100, "%"),
+        ],
+    },
+    0x95: {
+        "name": "Music Delay",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("delay_samples", "Delay Samples", "H", 1, 0, 4800, "smp"),
+        ],
+    },
+    0x97: {
+        "name": "Music Phase Invert",
+        "group": "music",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("invert", "Invert Phase", "H", 1, 0, 1, "bool"),
+        ],
+    },
+    0x85: {
+        "name": "Mic Pitch Shifter",
+        "group": "voice",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("semitone", "Semitone Step", "h", 10.0, -12.0, 12.0, "st"),
+        ],
+    },
+    0x86: {
+        "name": "Mic Auto-Tune",
+        "group": "voice",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("key", "Musical Key", "H", 1, 97, 120, ""),
+            ("snap_mode", "Snap Speed", "H", 1, 0, 200, ""),
+        ],
+    },
+    0x87: {
+        "name": "Mic Voice Changer",
+        "group": "voice",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("pitch_ratio", "Pitch Ratio", "H", 1, 50, 300, "%"),
+            ("formant_ratio", "Formant Ratio", "H", 1, 50, 300, "%"),
+        ],
+    },
+    0x88: {
+        "name": "Mic Voice Changer Pro",
+        "group": "voice",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("pitch_ratio", "Pitch Ratio", "H", 1, 50, 300, "%"),
+            ("formant_ratio", "Formant Ratio", "H", 1, 50, 300, "%"),
+        ],
+    },
+    0x8E: {
+        "name": "Music Pitch Shifter Pro",
+        "group": "voice",
+        "params": [
+            ("enable", "Enable", "H", 1, 0, 1, "bool"),
+            ("semitone", "Pitch Step", "H", 1, 0, 240, ""),
+        ],
+    },
+}
+
+DRC_SLOTS: dict[int, str] = {
+    0x98: "Music DRC (3-Band)",
+    0x99: "Mic DRC (3-Band)",
+    0x9A: "Rec DRC (3-Band)",
+}
+
+EQ_SLOTS: dict[int, str] = {
+    0x9B: "Music Out EQ",
+    0x9C: "Mic Bypass EQ",
+    0x9D: "Mic Echo EQ",
+    0x9E: "Mic Reverb EQ",
+    0x9F: "Mic Out EQ",
+    0xA0: "Rec Out EQ",
+}
+
+GAIN_SLOTS: dict[int, str] = {
+    0xA1: "Music Out Gain",
+    0xA2: "Mic Bypass Gain",
+    0xA3: "Mic Echo Gain",
+    0xA4: "Mic Reverb Gain",
+    0xA5: "Mic Out Gain",
+    0xA6: "Rec Bypass Gain",
+    0xA7: "Rec Effect Gain",
+    0xA8: "Rec Music Gain",
+    0xA9: "Rec Effect Remind Gain",
+    0xAA: "Rec Out Gain",
+    0xAB: "Key Remind Gain",
+    0xAC: "Effect Remind Gain",
+    0xAD: "I2S0 In Gain",
+    0xAE: "I2S1 In Gain",
+    0xAF: "USB In Gain",
+    0xB0: "SPDIF In Gain",
+}
+
+
+class MVSiliconHardwareDSP:
+    """Thread-safe controller for the GS3's onboard 32-bit MVSILICON DSP silicon."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.available: bool = False
+        self.last_error: str = ""
+        self.chip_info: dict[str, Any] = {}
+        self.boot_snapshot: dict[int, bytes] = {}
+        self._devnode: str = ""
+        self._init_connection()
+
+    def _init_connection(self) -> None:
+        with self._lock:
+            self._refresh_devnode_unlocked()
+            if not self.available:
+                return
+            try:
+                info = self._read_chip_info_unlocked()
+                self.chip_info = info
+                # Snapshot key factory blocks once on startup so user can always revert
+                if not self.boot_snapshot:
+                    for cmd in (
+                        list(EFFECT_SCHEMAS.keys())
+                        + list(DRC_SLOTS.keys())
+                        + list(EQ_SLOTS.keys())
+                        + list(GAIN_SLOTS.keys())
+                    ):
+                        rcmd, raw = self._xfer_unlocked(cmd)
+                        if rcmd == cmd and raw:
+                            self.boot_snapshot[cmd] = raw
+            except Exception as exc:
+                self.last_error = str(exc)
+
+    def _refresh_devnode_unlocked(self) -> bool:
+        dev = probe_device()
+        self._devnode = dev.usb_devnode
+        self.available = bool(dev.connected and dev.usb_devnode and dev.usb_devnode_writable)
+        if not self.available:
+            self.last_error = (
+                "USB device node not writable — install 99-gs3-dac.rules"
+                if dev.connected
+                else "GS3 DAC not connected"
+            )
+        else:
+            self.last_error = ""
+        return self.available
+
+    def _xfer_unlocked(self, cmd: int, payload: bytes = b"") -> tuple[int | None, bytes]:
+        if not self._devnode or not os.path.exists(self._devnode):
+            if not self._refresh_devnode_unlocked():
+                return None, b""
+        fd = os.open(self._devnode, os.O_RDWR)
+        try:
+            buf = ctypes.create_string_buffer(256)
+            pkt = bytes([0xA5, 0x5A, cmd, len(payload)]) + payload + bytes([0x16])
+            buf[: len(pkt)] = pkt
+            fcntl.ioctl(
+                fd,
+                USBDEVFS_CONTROL,
+                _UsbCtrl(0x21, 0x09, 0x0200, HID_INTERFACE, 256, 1000, ctypes.addressof(buf)),
+            )
+            time.sleep(0.018)
+            rbuf = ctypes.create_string_buffer(256)
+            n = fcntl.ioctl(
+                fd,
+                USBDEVFS_CONTROL,
+                _UsbCtrl(0xA1, 0x01, 0x0100, HID_INTERFACE, 256, 1000, ctypes.addressof(rbuf)),
+            )
+            resp = rbuf.raw[: max(0, n)]
+            if len(resp) >= 5 and resp[0] == 0xA5 and resp[1] == 0x5A:
+                rcmd, rlen = resp[2], resp[3]
+                return rcmd, resp[4 : 4 + rlen]
+            return None, b""
+        finally:
+            os.close(fd)
+
+    def _read_chip_info_unlocked(self) -> dict[str, Any]:
+        _, d0 = self._xfer_unlocked(0x00)
+        _, d2 = self._xfer_unlocked(0x02)
+        chip_id = d0[0] if len(d0) >= 1 else 0
+        fw_ver = f"{d0[1]}.{d0[2]}.{d0[3]}" if len(d0) >= 4 else "unknown"
+        proto_ver = f"{d0[4]}.{d0[5]}" if len(d0) >= 6 else "unknown"
+        cpu_total = d2[1] if len(d2) >= 2 else 100
+        cpu_free = d2[3] if len(d2) >= 4 else 0
+        cpu_used = max(0, cpu_total - cpu_free) if cpu_total else 0
+        return {
+            "vendor": "MVSILICON",
+            "chip_id_hex": f"0x{chip_id:02X}",
+            "chip_family": "BP1048B2 / BP10xx (32-bit 288 MHz DSP + FPU + FFT)" if chip_id == 0x20 else f"MVSILICON 0x{chip_id:02X}",
+            "sdk_version": fw_ver,
+            "protocol_version": proto_ver,
+            "total_effect_slots": 48,
+            "dsp_cpu_used_pct": cpu_used,
+            "dsp_cpu_free_pct": cpu_free,
+            "raw_0x00": d0.hex(" "),
+            "raw_0x02": d2.hex(" "),
+        }
+
+    def _decode_effect(self, cmd: int, raw: bytes) -> dict[str, Any]:
+        schema = EFFECT_SCHEMAS[cmd]
+        out_params: list[dict[str, Any]] = []
+        for idx, (key, label, fmt, scale, mn, mx, unit) in enumerate(schema["params"]):
+            off = 1 + idx * 2
+            if off + 2 > len(raw):
+                break
+            raw_val = struct.unpack(f"<{fmt}", raw[off : off + 2])[0]
+            val = round(raw_val / scale, 2) if scale != 1 else raw_val
+            out_params.append(
+                {
+                    "index": idx,
+                    "key": key,
+                    "label": label,
+                    "value": val,
+                    "raw": raw_val,
+                    "min": mn,
+                    "max": mx,
+                    "unit": unit,
+                    "scale": scale,
+                }
+            )
+        enabled = bool(out_params[0]["value"]) if out_params else False
+        return {
+            "cmd": cmd,
+            "cmd_hex": f"0x{cmd:02X}",
+            "name": schema["name"],
+            "group": schema["group"],
+            "enabled": enabled,
+            "params": out_params,
+        }
+
+    def _decode_eq(self, cmd: int, raw: bytes) -> dict[str, Any]:
+        if len(raw) < 107:
+            return {"cmd": cmd, "name": EQ_SLOTS[cmd], "enabled": False, "pregain_db": 0.0, "bands": []}
+        en, pregain_raw, fcnt = struct.unpack("<HhH", raw[1:7])
+        bands = []
+        for i in range(10):
+            off = 7 + i * 10
+            ben, btype, f0, q_raw, g_raw = struct.unpack("<HHHHh", raw[off : off + 10])
+            bands.append(
+                {
+                    "index": i,
+                    "enabled": bool(ben),
+                    "type": btype,
+                    "type_name": EQ_FILTER_TYPES.get(btype, f"Type{btype}"),
+                    "f0": f0,
+                    "q": round(q_raw / 1024.0, 2),
+                    "gain_db": round(g_raw / 256.0, 2),
+                }
+            )
+        return {
+            "cmd": cmd,
+            "cmd_hex": f"0x{cmd:02X}",
+            "name": EQ_SLOTS[cmd],
+            "enabled": bool(en),
+            "pregain_db": round(pregain_raw / 256.0, 2),
+            "filter_count": fcnt,
+            "bands": bands,
+        }
+
+    def _decode_gain(self, cmd: int, raw: bytes) -> dict[str, Any]:
+        if len(raw) < 7:
+            return {"cmd": cmd, "name": GAIN_SLOTS[cmd], "enabled": True, "muted": False, "gain_db": 0.0, "gain_raw": 4096}
+        en, mute, gain_raw = struct.unpack("<HHH", raw[1:7])
+        db = round(20.0 * math.log10(gain_raw / 4096.0), 2) if gain_raw > 0 else -60.0
+        return {
+            "cmd": cmd,
+            "cmd_hex": f"0x{cmd:02X}",
+            "name": GAIN_SLOTS[cmd],
+            "enabled": bool(en),
+            "muted": bool(mute),
+            "gain_db": max(-60.0, min(12.0, db)),
+            "gain_raw": gain_raw,
+        }
+
+    def get_telemetry(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"available": False, "error": self.last_error}
+            try:
+                self.chip_info = self._read_chip_info_unlocked()
+                return {"available": True, "chip": self.chip_info}
+            except Exception as exc:
+                self.last_error = str(exc)
+                return {"available": False, "error": self.last_error}
+
+    def get_full_state(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"available": False, "error": self.last_error}
+            try:
+                self.chip_info = self._read_chip_info_unlocked()
+                effects: list[dict[str, Any]] = []
+                for cmd in EFFECT_SCHEMAS:
+                    rcmd, raw = self._xfer_unlocked(cmd)
+                    if rcmd == cmd and raw:
+                        effects.append(self._decode_effect(cmd, raw))
+
+                drcs: list[dict[str, Any]] = []
+                for cmd, name in DRC_SLOTS.items():
+                    rcmd, raw = self._xfer_unlocked(cmd)
+                    en = bool(struct.unpack("<H", raw[1:3])[0]) if rcmd == cmd and len(raw) >= 3 else False
+                    drcs.append({"cmd": cmd, "cmd_hex": f"0x{cmd:02X}", "name": name, "enabled": en})
+
+                eqs: dict[str, Any] = {}
+                for cmd in EQ_SLOTS:
+                    rcmd, raw = self._xfer_unlocked(cmd)
+                    if rcmd == cmd and len(raw) >= 107:
+                        eqs[f"0x{cmd:02X}"] = self._decode_eq(cmd, raw)
+
+                gains: list[dict[str, Any]] = []
+                for cmd in GAIN_SLOTS:
+                    rcmd, raw = self._xfer_unlocked(cmd)
+                    if rcmd == cmd and len(raw) >= 7:
+                        gains.append(self._decode_gain(cmd, raw))
+
+                return {
+                    "available": True,
+                    "chip": self.chip_info,
+                    "effects": effects,
+                    "drcs": drcs,
+                    "eqs": eqs,
+                    "gains": gains,
+                    "presets": [
+                        "Audiophile Pure Flat",
+                        "Studio Vocal + Plate Reverb",
+                        "Hall Pro Reverb + Echo",
+                        "Podcast Clean Mic",
+                        "Gaming 3D + Punchy Bass",
+                        "Restore Factory Snapshot",
+                    ],
+                }
+            except Exception as exc:
+                self.last_error = str(exc)
+                return {"available": False, "error": self.last_error}
+
+    def set_effect_param(self, cmd: int, param_index: int, value: float) -> dict[str, Any]:
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            if cmd in DRC_SLOTS and param_index == 0:
+                raw_val = 1 if value else 0
+                self._xfer_unlocked(cmd, b"\x00" + struct.pack("<H", raw_val))
+                _, raw = self._xfer_unlocked(cmd)
+                en = bool(struct.unpack("<H", raw[1:3])[0]) if len(raw) >= 3 else bool(raw_val)
+                return {"ok": True, "cmd": cmd, "enabled": en}
+
+            if cmd not in EFFECT_SCHEMAS:
+                return {"ok": False, "error": f"Unknown hardware effect 0x{cmd:02X}"}
+            params = EFFECT_SCHEMAS[cmd]["params"]
+            if param_index < 0 or param_index >= len(params):
+                return {"ok": False, "error": f"Invalid param index {param_index}"}
+
+            _, _, fmt, scale, mn, mx, _ = params[param_index]
+            clamped = max(mn, min(mx, float(value)))
+            raw_val = int(round(clamped * scale))
+            packed = struct.pack(f"<{fmt}", raw_val)
+            self._xfer_unlocked(cmd, bytes([param_index]) + packed)
+            _, after = self._xfer_unlocked(cmd)
+            return {"ok": True, "effect": self._decode_effect(cmd, after)}
+
+    def set_eq(self, cmd: int, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if cmd not in EQ_SLOTS:
+                return {"ok": False, "error": f"Invalid EQ slot 0x{cmd:02X}"}
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+
+            _, raw = self._xfer_unlocked(cmd)
+            if len(raw) < 107:
+                return {"ok": False, "error": "Failed to read current hardware EQ block"}
+
+            buf = bytearray(raw[:107])
+            if "enabled" in data:
+                struct.pack_into("<H", buf, 1, 1 if data["enabled"] else 0)
+            if "pregain_db" in data:
+                pg = max(-18.0, min(12.0, float(data["pregain_db"])))
+                struct.pack_into("<h", buf, 3, int(round(pg * 256)))
+
+            if "bands" in data and isinstance(data["bands"], list):
+                enabled_count = 0
+                for b in data["bands"]:
+                    idx = int(b.get("index", -1))
+                    if 0 <= idx < 10:
+                        off = 7 + idx * 10
+                        ben = 1 if b.get("enabled", False) else 0
+                        btype = max(0, min(5, int(b.get("type", 0))))
+                        f0 = max(20, min(20000, int(b.get("f0", 1000))))
+                        q_val = max(0.3, min(16.0, float(b.get("q", 0.70))))
+                        g_val = max(-15.0, min(15.0, float(b.get("gain_db", 0.0))))
+                        struct.pack_into(
+                            "<HHHHh",
+                            buf,
+                            off,
+                            ben,
+                            btype,
+                            f0,
+                            int(round(q_val * 1024)),
+                            int(round(g_val * 256)),
+                        )
+                for i in range(10):
+                    if struct.unpack_from("<H", buf, 7 + i * 10)[0]:
+                        enabled_count += 1
+                struct.pack_into("<H", buf, 5, enabled_count)
+
+            self._xfer_unlocked(cmd, bytes(buf))
+            _, after = self._xfer_unlocked(cmd)
+            return {"ok": True, "eq": self._decode_eq(cmd, after)}
+
+    def set_gain(self, cmd: int, gain_db: float | None = None, muted: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            if cmd not in GAIN_SLOTS:
+                return {"ok": False, "error": f"Invalid gain slot 0x{cmd:02X}"}
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+            if muted is not None:
+                self._xfer_unlocked(cmd, b"\x01" + struct.pack("<H", 1 if muted else 0))
+            if gain_db is not None:
+                db = max(-60.0, min(12.0, float(gain_db)))
+                raw_gain = 0 if db <= -59.5 else max(1, min(16384, int(round(4096.0 * (10.0 ** (db / 20.0))))))
+                self._xfer_unlocked(cmd, b"\x02" + struct.pack("<H", raw_gain))
+            _, after = self._xfer_unlocked(cmd)
+            return {"ok": True, "gain": self._decode_gain(cmd, after)}
+
+    def apply_preset(self, name: str) -> dict[str, Any]:
+        with self._lock:
+            if not self.available and not self._refresh_devnode_unlocked():
+                return {"ok": False, "error": self.last_error}
+
+            def set_p(cmd: int, idx: int, raw: int, fmt: str = "H") -> None:
+                self._xfer_unlocked(cmd, bytes([idx]) + struct.pack(f"<{fmt}", raw))
+
+            if name == "Restore Factory Snapshot":
+                for cmd, raw in self.boot_snapshot.items():
+                    self._xfer_unlocked(cmd, raw)
+                return {"ok": True, "preset": name}
+
+            if name == "Audiophile Pure Flat":
+                # Bypass factory coloring: Music Noise Suppressor, Music 3D, Virtual Bass, Exciter, Music Out EQ
+                set_p(0x81, 0, 0)  # Music Noise Suppressor OFF (no low-volume gating!)
+                set_p(0x92, 0, 0)  # Music 3D OFF
+                set_p(0x93, 0, 0)  # Virtual Bass OFF
+                set_p(0x94, 0, 0)  # Virtual Bass Classic OFF
+                set_p(0x96, 0, 0)  # Music Exciter OFF
+                set_p(0x98, 0, 0)  # Music DRC OFF
+                set_p(0x9B, 0, 0)  # Music Out EQ OFF (bypass factory V-shape!)
+                set_p(0xA1, 2, 4096)  # Music Out Gain = 0.0 dB unity
+                set_p(0xAF, 2, 4096)  # USB In Gain = 0.0 dB unity
+                return {"ok": True, "preset": name}
+
+            if name == "Studio Vocal + Plate Reverb":
+                set_p(0x82, 0, 1)  # Mic Noise Suppressor ON
+                set_p(0x82, 1, -5000, "h")  # -50 dB threshold
+                set_p(0x82, 2, 4)  # Ratio 4:1
+                set_p(0x8A, 0, 0)  # Simple Reverb OFF
+                set_p(0x8C, 0, 0)  # Pro Reverb OFF
+                set_p(0x8B, 0, 1)  # Plate Reverb ON
+                set_p(0x8B, 4, 65)  # Diffusion 65%
+                set_p(0x8B, 5, 58)  # Decay 58%
+                set_p(0x8B, 7, 35)  # Wet/Dry 35%
+                set_p(0x89, 0, 0)  # Echo OFF
+                set_p(0xA4, 1, 0)  # Mic Reverb Gain Unmute
+                set_p(0xA4, 2, 4096)
+                return {"ok": True, "preset": name}
+
+            if name == "Hall Pro Reverb + Echo":
+                set_p(0x82, 0, 1)  # Mic Noise Suppressor ON
+                set_p(0x8A, 0, 0)
+                set_p(0x8B, 0, 0)
+                set_p(0x8C, 0, 1)  # Pro Reverb ON
+                set_p(0x8C, 7, 3600)  # RT60 = 3.6 s
+                set_p(0x8C, 2, -14, "h")  # Wet -14 dB
+                set_p(0x89, 0, 1)  # Mic Echo ON
+                set_p(0x89, 2, int(round(35 * 327.67)))  # 35% feedback
+                set_p(0x89, 3, 210)  # 210 ms delay
+                set_p(0xA3, 1, 0)
+                set_p(0xA4, 1, 0)
+                return {"ok": True, "preset": name}
+
+            if name == "Podcast Clean Mic":
+                set_p(0x82, 0, 1)  # Mic Noise Suppressor ON
+                set_p(0x82, 1, -4400, "h")  # -44 dB gate
+                set_p(0x82, 2, 5)  # Ratio 5:1
+                set_p(0x82, 3, 2)  # 2 ms attack
+                set_p(0x82, 4, 80)  # 80 ms release
+                set_p(0x84, 0, 1)  # Howling Detector ON
+                set_p(0x8A, 0, 0)  # Reverbs OFF
+                set_p(0x8B, 0, 0)
+                set_p(0x8C, 0, 0)
+                set_p(0x89, 0, 0)  # Echo OFF
+                set_p(0x99, 0, 1)  # Mic DRC ON (broadcast leveling!)
+                return {"ok": True, "preset": name}
+
+            if name == "Gaming 3D + Punchy Bass":
+                set_p(0x81, 0, 0)  # Music Noise Suppressor OFF
+                set_p(0x92, 0, 1)  # Music 3D ON
+                set_p(0x92, 1, 75)  # 75% 3D width
+                set_p(0x93, 0, 1)  # Virtual Bass ON
+                set_p(0x93, 1, 95)  # 95 Hz cutoff
+                set_p(0x93, 2, 45)  # 45% bass intensity
+                set_p(0x96, 0, 1)  # Exciter ON
+                set_p(0x96, 3, 25)  # 25% harmonic clarity
+                return {"ok": True, "preset": name}
+
+            return {"ok": False, "error": f"Unknown hardware preset: {name}"}

@@ -6,7 +6,6 @@ import dataclasses
 import json
 import mimetypes
 import signal
-import sys
 import threading
 import time
 from http import HTTPStatus
@@ -28,16 +27,18 @@ from .hardware import (
     set_alsa_playback_volume,
     set_pipewire_sample_rate,
 )
+from .mvsilicon import MVSiliconHardwareDSP
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 class DashboardApp:
-    """Holds live hardware, DSP, metering, and HID monitor state."""
+    """Holds live hardware, MVSILICON on-chip DSP, optional PipeWire DSP, metering, and HID monitor state."""
 
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
         self.device = probe_device()
+        self.hw_dsp = MVSiliconHardwareDSP()
         self.dsp = PipeWireDSPEngine(
             presets_file=base_dir / "presets.json",
             target_sink=self.device.sink_name,
@@ -64,6 +65,7 @@ class DashboardApp:
             "device": dataclasses.asdict(self.device),
             "stream": stream,
             "mixer": mixer,
+            "hw_dsp": self.hw_dsp.get_full_state(),
             "dsp": self.dsp.get_state(),
             "levels": self.meter.get_levels(),
             "hid": {
@@ -82,7 +84,7 @@ class DashboardApp:
 def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
-            pass  # keep terminal clean
+            pass
 
         def _send_json(self, payload: Any, status: int = 200) -> None:
             body = json.dumps(payload).encode("utf-8")
@@ -125,11 +127,13 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
             if path == "/api/state":
                 self._send_json(app.get_full_state())
                 return
+            if path == "/api/hw-dsp/state":
+                self._send_json(app.hw_dsp.get_full_state())
+                return
             if path == "/api/levels":
                 self._send_json(app.meter.get_levels())
                 return
             if path == "/api/events":
-                # Server-Sent Events stream for live meters + telemetry (~12 Hz)
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -149,6 +153,8 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                         if tick % 12 == 0:
                             payload["stream"] = parse_stream0(app.device.card_index)
                             payload["mixer"] = get_alsa_mixer_state(app.device.card_index)
+                        if tick % 25 == 0 and app.hw_dsp.available:
+                            payload["hw_telemetry"] = app.hw_dsp.get_telemetry()
                         msg = f"data: {json.dumps(payload)}\n\n".encode("utf-8")
                         self.wfile.write(msg)
                         self.wfile.flush()
@@ -162,6 +168,41 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
             path = urlparse(self.path).path
             body = self._read_json()
 
+            # --- ON-CHIP MVSILICON HARDWARE DSP ENDPOINTS ---
+            if path == "/api/hw-dsp/param":
+                cmd = int(body.get("cmd", 0))
+                param_index = int(body.get("param_index", 0))
+                value = float(body.get("value", 0))
+                self._send_json(app.hw_dsp.set_effect_param(cmd, param_index, value))
+                return
+
+            if path == "/api/hw-dsp/eq":
+                cmd = int(body.get("cmd", 0x9B))
+                self._send_json(app.hw_dsp.set_eq(cmd, body))
+                return
+
+            if path == "/api/hw-dsp/gain":
+                cmd = int(body.get("cmd", 0xA1))
+                gain_db = body.get("gain_db")
+                muted = body.get("muted")
+                self._send_json(
+                    app.hw_dsp.set_gain(
+                        cmd,
+                        gain_db=float(gain_db) if gain_db is not None else None,
+                        muted=bool(muted) if muted is not None else None,
+                    )
+                )
+                return
+
+            if path == "/api/hw-dsp/preset":
+                name = str(body.get("name", ""))
+                res = app.hw_dsp.apply_preset(name)
+                if res.get("ok"):
+                    res["hw_dsp"] = app.hw_dsp.get_full_state()
+                self._send_json(res)
+                return
+
+            # --- ALSA HARDWARE MIXER ---
             if path == "/api/mixer":
                 card = app.device.card_index
                 if card is None:
@@ -185,6 +226,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": ok, "message": msg})
                 return
 
+            # --- OPTIONAL HOST PIPEWIRE DSP ---
             if path == "/api/dsp/toggle":
                 enabled = bool(body.get("enabled", True))
                 res = app.dsp.set_enabled(enabled)
@@ -212,6 +254,7 @@ def make_handler(app: DashboardApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(res)
                 return
 
+            # --- DIAGNOSTIC SIGNAL GENERATOR ---
             if path == "/api/test/play":
                 res = app.tones.play(
                     mode=str(body.get("mode", "sine")),
@@ -248,9 +291,10 @@ def run_server(host: str = "127.0.0.1", port: int = 8765, base_dir: Path | None 
 
     print(f"GSE-DAC Control Dashboard running at http://{host}:{port}")
     if app.device.connected:
+        chip_str = app.hw_dsp.chip_info.get("chip_family", "Unknown") if app.hw_dsp.available else "IF4 locked"
         print(
             f"  Detected: {app.device.product} ({app.device.usb_vid}:{app.device.usb_pid}) "
-            f"on ALSA card {app.device.card_index} ({app.device.sink_name})"
+            f"on ALSA card {app.device.card_index} | On-Chip DSP: {chip_str}"
         )
     else:
         print("  Warning: GS3 DAC (8888:1234) not currently detected.")
